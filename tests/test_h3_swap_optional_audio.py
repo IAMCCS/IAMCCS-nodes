@@ -107,6 +107,45 @@ class QueueAdapterTests(unittest.TestCase):
             "4": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": "unrelated.mp4"}},
         }}
 
+    def test_empty_optional_r49_sources_stay_out_of_prompt_validation(self):
+        data = {"prompt": {
+            "7": {"class_type": "IAMCCS_MiniMaxH3ShotPlanner", "inputs": {"task_mode": "fl2va_extended_av"}},
+            "951": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": ""}},
+            "952": {"class_type": "LoadImage", "inputs": {"image": ""}},
+            "1022": {"class_type": "VHS_LoadImagePath", "inputs": {"image": ""}},
+            "1003:819": {"class_type": "IAMCCS_H3FaceSwapInput", "inputs": {
+                "cine_linx": ["7", 0], "source_video": ["951", 0], "reference_face": ["952", 0]}},
+            "1004:586": {"class_type": "IAMCCS_CineInfoH3", "inputs": {
+                "cine_linx": ["1003:819", 0], "reference_image_2": ["1022", 0], "reference_video_audio": ["951", 2]}},
+            "1003:1021": {"class_type": "IAMCCS_CineInfoH3V2V", "inputs": {
+                "cine_linx": ["1004:586", 0], "source_video": ["951", 0], "active_mode_only": True}},
+            "consumer": {"class_type": "IAMCCS_CineH3AudioBus", "inputs": {"cine_linx": ["1003:1021", 0]}},
+        }}
+        active = deepcopy(data)
+        active["prompt"]["7"]["inputs"]["task_mode"] = "v2va_object_swap"
+        swap.prepare_h3_optional_media_prompt(active)
+        self.assertIn("951", active["prompt"])
+        self.assertEqual(active["prompt"]["1003:1021"]["inputs"]["source_video"], ["951", 0])
+        swap.prepare_h3_optional_media_prompt(data)
+        self.assertTrue({"951", "952", "1022", "1003:1021"}.isdisjoint(data["prompt"]))
+        self.assertEqual(data["prompt"]["consumer"]["inputs"]["cine_linx"], ["1004:586", 0])
+        self.assertEqual(data["prompt"]["1003:819"]["inputs"], {"cine_linx": ["7", 0]})
+        revised = deepcopy(data)
+        swap.prepare_h3_optional_media_prompt(data)
+        self.assertEqual(revised, data)
+
+    def test_shared_or_populated_loaders_are_not_removed(self):
+        data = {"prompt": {
+            "1": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": ""}},
+            "2": {"class_type": "VHS_LoadImagePath", "inputs": {"image": "unavailable-but-selected.png"}},
+            "3": {"class_type": "IAMCCS_CineInfoH3", "inputs": {"reference_video": ["1", 0], "reference_image_2": ["2", 0]}},
+            "4": {"class_type": "UnrelatedRequiredConsumer", "inputs": {"video": ["1", 0]}},
+        }}
+        swap.prepare_h3_optional_media_prompt(data)
+        self.assertTrue({"1", "2"}.issubset(data["prompt"]))
+        self.assertEqual(data["prompt"]["3"]["inputs"], {"reference_image_2": ["2", 0]})
+        self.assertEqual(data["prompt"]["4"]["inputs"]["video"], ["1", 0])
+
     def test_only_connected_swap_loader_is_replaced_and_adapter_is_idempotent(self):
         data = self.prompt()
         swap.upgrade_swap_video_prompt(data)

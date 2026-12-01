@@ -1,97 +1,91 @@
 <p align="center">
-  <img src="icon.png" alt="IAMCCS" width="160" />
+  <img src="assets/iamccs-logo.png" alt="IAMCCS — audio-video innovation and workflows" width="360" />
 </p>
 
-# IAMCCS Nodes - H3 IAMCCS utilities
+# IAMCCS Nodes
 
-**Version 1.5.8** · [H3 update and validation notes](docs/H3_IAMCCS_UTILITIES_1.5.8.md)
+**Version 1.5.9 — IAMCCS_GrayTracker added + bugs fixed**
 
-**A production-oriented collection of ComfyUI nodes for image generation, AI video, audio, continuity and editorial workflows.**
+**ComfyUI tools for AI cinema, image generation, video, audio and editorial continuity.**
 
-IAMCCS Nodes turns complex model pipelines into readable production systems. Use it to plan a sequence in a Shotboard, define its technical behaviour in one settings surface, generate with the model branch you need, and carry media, prompts and timing through delivery without losing the context that makes a shot coherent.
+Shotboards, model controls and production utilities for directing generative media with a filmmaker's approach.
 
-[Patreon](https://www.patreon.com/IAMCCS) · [Website](https://carminecristalloscalzi.com/) · [Buy Me a Coffee](https://www.buymeacoffee.com/iamccs) · [goyAIcanvas perpetual licence](https://iamccs.gumroad.com/l/goyAIcanvas-advanced?layout=profile)
+[Patreon](https://www.patreon.com/IAMCCS) · [Website](https://carminecristalloscalzi.com/) · [Gumroad](https://iamccs.gumroad.com/) · [Buy Me a Coffee](https://www.buymeacoffee.com/iamccs)
 
-> **Start with the system that matches the model you are using.** The package contains many composable utility nodes, but the featured systems below are the clearest entry points for a new workflow.
+## New in 1.5.9: IAMCCS_GrayTracker
+
+Preserves the visible performer while replacing the source background with neutral gray and optional moving markers. Background tracking supplies visual motion cues for reference-based generation and environment replacement.
+
+<table>
+  <tr>
+    <td width="32%" valign="top">
+      <a href="assets/graytracker-node.png"><img src="assets/graytracker-node.png" alt="IAMCCS GrayTracker marker and depth controls" width="310" /></a><br />
+      <strong>IAMCCS_GrayTracker</strong><br />
+      Configurable markers, gray guides and relative-depth styling.
+    </td>
+    <td width="68%" valign="top">
+      <a href="assets/graytracker-subject-picker.png"><img src="assets/graytracker-subject-picker.png" alt="GrayTracker visual SAM subject selection" /></a><br />
+      <strong>Visual subject selection</strong><br />
+      Foreground and exclusion points for SAM segmentation.
+    </td>
+  </tr>
+</table>
+
+- **Guide styles:** tracked crosses, dots, rings, squares or plain gray.
+- **Visual controls:** size, spacing, contrast, opacity, mask edges and relative-depth sizing.
+- **Production integration:** standalone node, R49 Settings PRO, guide preview and export.
+- **Motion evidence:** CPU background tracking with diagnostic outputs; 2D cues interpreted by the generation model.
+
+### IAMCCS H3 Prompter
+
+A visual authoring desk for natural-language requests, reference images and structured H3 direction. Keeps character appearance, environment, performance and camera intent organised before generation.
+
+<a href="assets/h3-prompter-graytracking.png"><img src="assets/h3-prompter-graytracking.png" alt="IAMCCS H3 Prompter with references and GrayTracking Reference mode" width="960" /></a>
+
+- **GrayTracking Reference:** direction for marked guides or plain-gray backgrounds.
+- **AI-assisted writing:** local Qwen support and editable structured prompts.
+- **Shotboard integration:** reference roles, timed direction and prompt injection.
 
 ## Production systems
 
-### 1. MiniMax H3 Shotboard
+### MiniMax H3 Shotboard
 
-The H3 Shotboard is the planning surface for MiniMax H3 workflows. It keeps the authored sequence together: global direction, local shot prompts, media slots, timing, audio handoff and continuity information. The Shotboard is the source of truth for the sequence; connected renderer branches consume that plan instead of maintaining a separate, hidden version of it.
+Sequence planning with global and local prompts, reference media, shot timing, audio and continuity.
 
-Use it for:
+- First/last-frame and reference-led generation.
+- Multi-shot planning, native AV and repeatable seed policies.
 
-- first/last-frame and reference-led video shots;
-- multi-shot and long-form H3 sequences;
-- local prompt direction per interval, with a global creative direction above it;
-- native AV delivery, continuity-aware paths and editorial handoff;
-- repeatable seed policies for a whole generation or for individual chunks.
+### IAMCCS H3 Settings PRO
 
-**Key nodes:** `IAMCCS_ShotboardH3Settings`, `IAMCCS_ShotboardH3SettingsPro`, MiniMax H3 planner, audio timeline and delivery nodes.
+A central control surface for the H3 production pipeline.
 
-### 2. IAMCCS H3 Settings PRO
+- Generation modes, dimensions, frame rate, duration and model profiles.
+- Continuity, SAM / GrayTracker preparation, previews and delivery settings.
 
-`IAMCCS_ShotboardH3SettingsPro` is the technical control room for an H3 Shotboard. It centralises the choices that should travel with the project: task and delivery mode, dimensions, frame rate, duration, seed policy, supported acceleration profile, continuity options and editor-facing controls.
+### LTX Shotboard and video toolkit
 
-The purpose is practical: a preset is a visible starting configuration, while its values remain inspectable and editable. Settings PRO publishes its resolved configuration through CineLinX so connected H3 branches stay aligned with the active Shotboard.
+Timed image plans and long-video utilities for compatible LTX workflows.
 
-### 3. LTX Shotboard and long-video toolkit
+- LTX 2.5 Shotboard and optional bounding-box direction.
+- Validators, frame-rate sync, latent continuation, overlap and extension tools.
 
-The LTX family brings the same production approach to LTX workflows. The LTX 2.5 Shotboard accepts a timed image plan, per-segment direction and an optional animated bounding-box project, then compiles the plan for the downstream animator and LTX video path.
+### WAN Animate LoRA system
 
-The surrounding LTX nodes cover the operational work needed by real projects: frame-rate and frame-count validation, first/last-frame control, latent continuation, overlap conditioning, disk-backed extension and LoRA stacks.
+LoRA remapping, stacking and native model injection for compatible WAN Animate pipelines.
 
-**Key nodes:** `IAMCCS_CineShotboardPlannerV3B`, `IAMCCS_LTX2_Validator`, `IAMCCS_LTX2_FrameRateSync`, `IAMCCS_LTX2_ExtensionModule`, `IAMCCS_LTX2_JointRefreshLatent`.
+- Direct model-to-model stacks, schedules and runtime bridges.
+- WanImageMotion and WanImageMotionPro with optional first/last-frame end-lock.
 
-> The LTX 2.5 BBox Shotboard expects compatible LTX Video and BBox Animator nodes to be installed in ComfyUI.
+### Audio, editorial and finishing
 
-### 4. WAN Animate LoRA system
+Production tools around the generated shot.
 
-The original IAMCCS node family solves a frequent native WAN Animate problem: a LoRA may appear connected while most of its weights are not actually applied. The WAN LoRA system remaps and stacks compatible LoRAs, injects them directly into the model, and can vary them safely across a long generation loop.
-
-Use the basic stack and apply pair for a compact graph, or add the Model In→Out, scheduled and runtime-bridge variants for phased animation work.
-
-**Key nodes:** `IAMCCS_WanLoRAStack`, `IAMCCS_ModelWithLoRA`, `IAMCCS_WanLoRAStackModelIO`, `IAMCCS_WanLoRASchedule`, `IAMCCS_WanLoRAHookSchedule`, `IAMCCS_WanLoRARuntimeBridge`.
-
-### 5. Motion, audio and finishing
-
-IAMCCS Nodes also includes the practical building blocks around a generation:
-
-- **WAN motion:** `IAMCCS_WanImageMotion` and `WanImageMotionPro` provide controllable motion, optional FLF end-lock and conservative safety presets.
-- **Audio and editorial:** AudioBoard, dialogue tools, timeline mixing, master-audio export and Shotboard Video Editor nodes keep audio and picture on the same timeline.
-- **Low-VRAM delivery:** frame-by-frame VAE decode to disk, tiled decode, progressive and post-upscale routes, and VRAM cleanup nodes reduce peak memory pressure.
-- **Workflow clarity:** AutoLink turns dense direct wiring into organised Set/Get routes, while CineLinX carries structured project information between IAMCCS systems.
-- **Model utilities:** GGUF acceleration, hardware recommendations, sampler controls and LoRA management make larger graphs easier to operate and diagnose.
-
-## A clear way through the package
-
-```mermaid
-flowchart LR
-    A[Shotboard<br/>prompts · media · timing] --> B[Settings PRO<br/>mode · technical controls]
-    B --> C{Model branch}
-    C --> D[MiniMax H3]
-    C --> E[LTX]
-    C --> F[WAN Animate]
-    D --> G[Audio · editorial · delivery]
-    E --> G
-    F --> G
-```
-
-The planning layer carries the authored intent. The connected model branch performs the generation, while the shared editorial and delivery tools keep the result usable as a production asset.
-
-| Your goal | Start here | Add when needed |
-| --- | --- | --- |
-| Plan and generate a MiniMax H3 sequence | H3 Shotboard + H3 Settings PRO | Audio timeline, continuity, delivery and editor tools |
-| Create a timed LTX shot with image control | LTX 2.5 Shotboard | BBox direction, validators, extension and latent continuity |
-| Animate a WAN workflow with reliable LoRAs | WAN LoRA Stack + Apply LoRA to MODEL | Schedules, hook schedules and runtime bridge |
-| Increase controlled motion in a WAN shot | WanImageMotion / WanImageMotionPro | FLF end-lock, reference latents and safety preset |
-| Finish a long video on limited memory | VAE Decode to Disk + Video Combine From Dir | Tiled decode, VRAM flush and upscaling |
-| Keep a large graph readable | AutoLink | Bus groups and named Set/Get routes |
+- **AudioBoard and Video Editor:** dialogue, timeline mixing and master-audio export.
+- **Finishing:** CinePost looks, PostCorrect, tiled decode and supported upscale routes.
+- **Workflow organisation:** AutoLink routing and CineLinX project data.
+- **Memory utilities:** decode-to-disk, VRAM cleanup and model-management helpers.
 
 ## Node previews
-
-The screenshots below are real nodes from this package. They are included here so the README acts as a visual map rather than a long unstructured inventory.
 
 <table>
   <tr>
@@ -144,74 +138,63 @@ The screenshots below are real nodes from this package. They are included here s
   </tr>
 </table>
 
-## goyAIcanvas
+## Proprietary IAMCCS applications
 
-**goyAIcanvas** is the companion local-first image workspace for IAMCCS users. It is built around ComfyUI and focuses on direct image creation and editing: text-to-image, image-to-image, drawing, inpainting, outpainting, references, layers, LoRAs, gallery history and image correction.
+Separate local-first creative applications, with their own editions and licences. Model support and available features depend on the selected edition and installed backend.
 
-- [goyAIcanvas EASY on GitHub](https://github.com/IAMCCS/IAMCCS_goyAIcanvas-easy) is the public standalone entry point.
-- [goyAIcanvas Advanced on Gumroad](https://iamccs.gumroad.com/l/goyAIcanvas-advanced?layout=profile) is the perpetual-licence image generator and editor studio.
-- [goyAIcanvas updates and editions on Patreon](https://www.patreon.com/iamccs/posts/goyaicanvas-next-168753166) describe the current production tiers and ongoing development.
+### GoyAIinfluencer — build I23
 
-The IAMCCS Nodes package also exposes the Goya canvas integration node used by compatible local workflows.
+**goyAI Influencer Lab** brings casting, character development and image production into one workspace. An approved identity can carry through photographic direction, reference-sheet development and editorial scene briefs.
 
-## Installation
+<a href="assets/goyai-influencer-i23-studio.webp"><img src="assets/goyai-influencer-i23-studio.webp" alt="GoyAI Influencer Lab build I23 — Studio Mode" width="960" /></a>
 
-### ComfyUI Manager
+- **Studio Mode:** casting presets, photographic styles, wardrobe, poses and expressions.
+- **Identity Mode:** reference sheets, direction sets and character variations.
+- **Creator Desk:** shared release identity, editable scene briefs and image collections.
+- **Creative control:** editable prompts, local projects and galleries for reviewing takes.
 
-Install **IAMCCS Nodes** from ComfyUI Manager, then restart ComfyUI and refresh the browser once. The package should exist only once in `custom_nodes`; duplicate copies can cause old node definitions or frontend routes to load.
+[I23 introduction](https://www.patreon.com/iamccs/posts/goyai-influencer-176141790) · [Gumroad](https://iamccs.gumroad.com/l/goyAInfluencerLAB) · [Website](https://carminecristalloscalzi.com/ai.html)
 
-### Manual installation
+### goyAIcanvas-advanced — build G71
 
-```powershell
-cd <your-ComfyUI-folder>\custom_nodes
-git clone https://github.com/IAMCCS/IAMCCS-nodes.git
-```
+**goyAIcanvas Advanced** is a local image-generation, editing and composition studio built around ComfyUI. G71 combines direct canvas work, scene direction and image continuation in a unified creative surface.
 
-Restart ComfyUI after installing or updating. If the node UI looks stale, perform a hard browser refresh after the restart.
+<a href="assets/goyaicanvas-advanced-g71-workspace.webp"><img src="assets/goyaicanvas-advanced-g71-workspace.webp" alt="goyAIcanvas Advanced build G71 — canvas, layers and image editing" width="960" /></a>
 
-### Before loading a workflow
+- **Moss Studio:** scene descriptions and editable regions for composition.
+- **Full Canva:** a larger image workspace with floating controls and inspectors.
+- **Evolve:** image continuation with editable extension prompts and candidate review.
+- **Production tools:** layers, references, gallery, saved projects and supported live previews.
 
-1. Install the model-specific dependencies required by that workflow.
-2. Put model, VAE, text-encoder, LoRA and audio files in the normal ComfyUI model paths.
-3. Start with the workflow's intended resolution, frame count and model family.
-4. Test a short single segment before enabling long-video, upscale or continuation routes.
+[G71 feature overview and editions](https://www.patreon.com/iamccs/posts/goyaicanvas-g71-173498533) · [Gumroad perpetual licence](https://iamccs.gumroad.com/l/goyAIcanvas-advanced?layout=profile) · [Website](https://carminecristalloscalzi.com/)
 
-IAMCCS Nodes does not ship model weights. Every model, LoRA, VAE, audio model and external node remains subject to its own licence and requirements.
+The public [goyAIcanvas EASY repository](https://github.com/IAMCCS/IAMCCS_goyAIcanvas-easy) is a separate entry point. Compatible local workflows can also use this package's Goya canvas integration.
 
-## Documentation and workflow guidance
+### Coming soon — PIANOSEQUENZA Build P15
 
-- [SuperNodes requirements](SUPERNODES_REQUIREMENTS.md)
-- [H3 continuation quickstart — Italian](docs/H3_CONTINUATION_QUICKSTART_IT.md)
-- [H3 continuation guide for filmmakers — Italian](docs/H3_CONTINUATION_FILMMAKER_POST_IT.md)
-- [H3 Pixel Safe continuation reference](docs/H3_PIXEL_SAFE_CONTINUATION_REFMOD.md)
-- [Complete change history](CHANGELOG.md)
+A filmmaking workspace connecting shot planning, references, generative production and editing around the sequence.
 
-For workflow releases, detailed setup notes and tutorials, follow [IAMCCS on Patreon](https://www.patreon.com/IAMCCS) or visit [carminecristalloscalzi.com](https://carminecristalloscalzi.com/).
+**Cinematic direction · shot continuity · audiovisual production · editorial workflow**
 
-## Support and releases
+[Follow development on Patreon](https://www.patreon.com/IAMCCS) · [IAMCCS website](https://carminecristalloscalzi.com/)
 
-IAMCCS Nodes is actively developed. Patreon is the main place for release posts, workflows, technical notes and the wider IAMCCS AI-cinema ecosystem. If the project helps your work, you can also support it through [Buy Me a Coffee](https://www.buymeacoffee.com/iamccs).
+## Research: when cinema thinks through form
 
-<details>
-<summary><strong>Recent release history</strong></summary>
+**“When Cinema Thinks Through Form – Anamorphic, Optical Imperfection and Filmic Language in Generative Cinema”** — Carmine Cristallo Scalzi.
 
-<br />
+Research on anamorphic optics, optical imperfection and intentional image-form as cinematic language in generative cinema.
 
-| Release | Date | Highlights |
-| --- | --- | --- |
-| **1.5.5** | 2026-09-19 | MiniMax H3 engine integration and project licensing documentation. |
-| **1.5.2** | 2026-08-24 | H3 audio-drive, audio-timeline and Shotboard workflow polish. |
-| **1.5.1** | 2026-07-21 | Multigen roll, master-audio EDL export and AudioBoard UX. |
-| **1.5.0** | 2026-07-12 | Shotboard multigen pipeline, Video Editor and AudioBoard. |
-| **1.4.x** | 2026 | LTX audio extensions, low-RAM utilities, SuperNodes and cinematic helpers. |
-| **1.3.x** | 2026 | WAN motion controls, AutoLink, LTX extension modules and LoRA workflow tools. |
+[Read the Patreon post](https://www.patreon.com/iamccs/posts/when-cinema-form-146780358) · [Open paper on Zenodo — DOI: 10.5281/zenodo.18069441](https://doi.org/10.5281/zenodo.18069441)
 
-See [CHANGELOG.md](CHANGELOG.md) for the complete chronological record.
-</details>
+## Installation and documentation
+
+Available through **ComfyUI Manager** or this repository. Model weights and workflow-specific dependencies are installed separately and retain their own requirements and licences.
+
+[Release notes](CHANGELOG.md) · [SuperNodes requirements](SUPERNODES_REQUIREMENTS.md) · [Workflows and guides on Patreon](https://www.patreon.com/IAMCCS)
 
 ## Licence
 
-This repository is released under the [GNU GPL v3.0](LICENSE). Preserve the included licence and attribution notices when redistributing or modifying the package.
+This repository is released under the [GNU GPL v3.0](LICENSE). Preserve the included licence and attribution notices when redistributing or modifying the package. Proprietary IAMCCS applications are distributed separately under their own licences.
 
 ---
 

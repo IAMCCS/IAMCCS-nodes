@@ -5,6 +5,7 @@ import { fetchH3LoraCatalog, applyH3LoraCatalog, captureH3LoraDefaults, applyNew
 import { mountAheadRoom } from './iamccs_ahead_control_room.js';
 import { rigMedia } from './iamccs_h3_rig.js';
 import { createSwapDuration, installSwapDurationQueueGuard } from './iamccs_h3_swap_duration.js';
+import { openGrayTrackerSubjectPicker } from './iamccs_graytracker_subject_ui.js';
 
 const NODE_TYPE = "IAMCCS_ShotboardH3SettingsPro";
 const SHOTBOARD_TYPE = "IAMCCS_MiniMaxH3ShotPlanner";
@@ -45,6 +46,7 @@ const COMPATIBILITY_ONLY = new Set([
   "image_resize_method", "image_multiple_of", "img_compression",
 ]);
 const GROUPS = [
+  { id: "graytracking", label: "SAM / GRAYTRACKER", title: "Reference video · SAM isolation / tracking markers / guide export and preview", fields: ["h3_graytracking_enabled", "h3_graytracking_markers", "h3_graytracking_sam_model", "h3_graytracking_device", "h3_graytracking_positive_points", "h3_graytracking_negative_points", "h3_graytracking_export_video", "h3_graytracking_filename_prefix", "h3_graytracking_marker_style", "h3_graytracking_background_gray", "h3_graytracking_marker_contrast", "h3_graytracking_marker_opacity", "h3_graytracking_max_markers", "h3_graytracking_min_distance", "h3_graytracking_marker_size", "h3_graytracking_stroke_width", "h3_graytracking_mask_margin", "h3_graytracking_feather_sigma", "h3_graytracking_max_fb_error", "h3_graytracking_fade_in_frames", "h3_graytracking_depth_mode", "h3_graytracking_depth_strength", "h3_graytracking_far_scale", "h3_graytracking_near_scale", "h3_graytracking_invert_depth"] },
 // MOVE disabled:   { id: "engine_move", label: "IAMCCS MOVE", title: "IAMCCS MOVE · Authored paths / masked video", modeEngine: true, fields: ["h3_move_operation", "h3_move_guide_path", "h3_move_mask_path", "h3_move_release_step", "h3_move_edge_freedom", "h3_move_mask_grow", "h3_move_feather", "h3_move_audio_policy", "h3_move_sampler_override"] },
   { id: "continuity_guard", label: "CONTINUITY MONITOR", title: "Read-only Extended AV diagnostics. Repair has been retired; this monitor does not prevent degradation.", modeEngine: true, fields: ["h3_guard_mode", "h3_guard_detail_ratio"] },
   { id: "ahead", label: "AHEAD CONTROL ROOM", title: "LatentGoAhead seam controls", fields: [] },
@@ -147,7 +149,7 @@ const MODE_CHOICES = [
   ["1 · T2VA · TEXT / HARD-CUT SHOTS", "t2va", "Text-only shots. Separate authored slots remain hard cuts."],
   ["2 · I2VA · OPENING IMAGE / HARD-CUT SHOTS", "i2va", "One image per shot. Multiple image boxes are independent shots separated by hard cuts."],
   ["5 · LONG TAKE CONTINUOUS · IMAGE", "fl2va_extended_av", "One authored shot beyond the native H3 window. Picture 1 is the opener; RAW AV overlap carries motion and audio across internal chunks. This is EXTENSION, not resume-from-checkpoint continuation."],
-  ["6 · T2VA CONTINUOUS", "t2va_continuous", "One text-only take; beyond 15 seconds the B1 MASKED + EXACT engine extends it. Separate authored slots remain independent shots."],
+  ["6 · T2VA CONTINUOUS", "t2va_continuous", "One text-only take. Continuous uses one Global prompt. Prompter Evolving adds timed Local blocks on the same take. The B1 MASKED + EXACT engine also extends Continuous takes beyond 15 seconds."],
   ["3 · FLF · KEYFRAME-TO-KEYFRAME", "fl2va_stable", "A→B, B→C with authored destination keyframes. This is not long-take extension."],
   ["4 · FL2VA · KEYFRAME CHAIN + NATIVE AV", "fl2va_continuous", "Carry a native AV context between authored FL2VA destination chunks; distinct from automatic long-take extension."],
   ["REF2VA · VFX EDIT", "ref2va_vfx_edit", "Edit a source video with the VFX LoRA and aligned AddGuide; native or shared second-pass delivery."],
@@ -442,6 +444,10 @@ function choices(item) {
   return Array.isArray(values) ? values : [];
 }
 function human(name) {
+  if (name.startsWith("h3_graytracking_")) {
+    const key = name.slice("h3_graytracking_".length);
+    return ({enabled:"Prepare SAM motion guide", markers:"GrayTracker markers ON / OFF", sam_model:"Installed SAM 2.1 model", positive_points:"SAM foreground points · normalized XY", negative_points:"SAM background points · normalized XY", export_video:"Export guide + preview", depth_mode:"Relative depth / marker size"})[key] || key.replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
+  }
   const labels = {
     ltx_looper_temporal_tile_size: "LTX window frames · automatic subdivision",
     ltx_looper_temporal_overlap: "LTX overlap frames",
@@ -1944,6 +1950,7 @@ function mount(node) {
   const assistantMain = q(".h3p-main");
   assistantMain?.addEventListener("wheel", (event) => event.stopPropagation(), { passive: true });
   function fieldRelevant(name, mode) {
+    if (name.startsWith("h3_graytracking_")) return ["ref2va", "ref2vid_lipsync", "v2va_face_swap_lora"].includes(String(mode).toLowerCase());
     if (name.startsWith("h3_move_")) return false; // Archived MOVE widgets stay hidden.
     if (["ltx_looper_guiding_strength", "ltx_looper_overlap_strength", "ltx_looper_cond_image_strength"].includes(name)) return false;
     const value = String(mode).toLowerCase();
@@ -1975,6 +1982,7 @@ function mount(node) {
     const targetEngine = modeEngineGroup(node, assistantModeKey(node, mode));
     return GROUPS.filter((group) => {
       if (group.id === "engine_reference_image") return false;
+      if (group.id === "graytracking" && !["ref2va", "ref2vid_lipsync", "v2va_face_swap_lora"].includes(String(mode).toLowerCase())) return false;
       if (group.id === "continuity_guard") return true;
       if (group.id === "ahead" && mode !== "latent_go_ahead") return false;
       if (group.modeEngine && group.id !== targetEngine) return false;
@@ -2854,6 +2862,36 @@ function mount(node) {
       : "Only controls relevant to this render layer are shown.";
     q(".h3p-context").innerHTML = active === "extension" ? `<b>EXTENSION ≠ CONTINUATION.</b> EXTENDED AV uses an EXTEND-style MASKED EXTEND: previous delivered tail → RAW AV pin at child head → native H3 mask → pinned head trimmed → direct master join. SAVED TAKE · CONTINUATION is a separate resume workflow.` : active === "engine_keyframe_continuous" ? `<b>ENGINE CONTRACT:</b> Native TimelineDirector keeps incoming-owned AV overlap; Extended AV trims its masked pinned head; Evolving uses timed Shotboard prompt beats. These are different planner and runtime routes. Native Delivery recommended for initial validation.` : active === "engine_multishot" ? `<b>CUT CONTRACT:</b> JOINT cuts are generated by the model. ISOLATED SHOTS cuts are placed exactly at slot boundaries, with no cross-camera latent handoff. Custom Audio preserves the original master waveform.` : `<b>Current pipeline:</b> ${mode}. Media, prompts and FPS remain stored in Shotboard. Duration is Shotboard truth alone, or Settings PRO truth synchronized into Shotboard while PRO is master.`;
     const recipes = q(".h3p-recipes"); recipes.replaceChildren();
+    if (active === "graytracking") {
+      const note = document.createElement("p");
+      note.textContent = "Prepare SAM ON isolates the actor. GrayTracker markers OFF keeps SAM + gray only. Points use normalized XY in source frame 0; place foreground points on the actor. Depth changes marker size, not metric camera reconstruction. Source audio and native H3 resolution are retained. External masks/depth connect to the guide node.";
+      const preview = document.createElement("button"); preview.textContent = "PREPARE GUIDE / PREVIEW ONLY";
+      preview.onclick = async () => {
+        const target = connectedNodes(node).find(n => nodeClass(n) === "IAMCCS_H3GrayTrackingReference");
+        if (!target) { note.textContent = "Load the updated R49 workflow with its SAM / GrayTracker Guide + Preview node."; return; }
+        if (!Boolean(widget(node, "h3_graytracking_enabled")?.value)) { note.textContent = "Enable Prepare SAM motion guide before preparing a preview."; return; }
+        preview.disabled = true;
+        try {
+          const queued = await app.queuePrompt(0, 1, [String(target.id)]);
+          note.textContent = queued === false ? "Guide preparation was rejected. Inspect the ComfyUI error." : "Guide preparation queued. Inspect the guide node's video preview before starting H3.";
+        } catch (error) { note.textContent = "Guide preparation failed: " + error.message; }
+        finally { preview.disabled = false; }
+      };
+      const selectSubject = document.createElement("button"); selectSubject.textContent = "SELECT SAM SUBJECT / CLICK ON VIDEO";
+      selectSubject.onclick = () => {
+        try { openGrayTrackerSubjectPicker(node, { nodes: connectedNodes(node),
+          setValue: (name, value) => setValue(node, name, value),
+          previewGuide: async () => {
+            if (!Boolean(widget(node, "h3_graytracking_enabled")?.value)) throw new Error("Enable Prepare SAM motion guide first.");
+            const target = connectedNodes(node).find(n => nodeClass(n) === "IAMCCS_H3GrayTrackingReference");
+            if (!target) throw new Error("Connect the SAM / GrayTracker Guide + Preview node first.");
+            const queued = await app.queuePrompt(0, 1, [String(target.id)]);
+            if (queued === false) throw new Error("Guide preparation was rejected. Inspect the ComfyUI error.");
+          },
+        }); } catch (error) { note.textContent = "Subject picker: " + error.message; }
+      };
+      recipes.append(note, selectSubject, preview);
+    }
     if (active === "scout") { renderIntegratedScout(mode); return; }
     if (group.assistant) { renderAssistant(mode); return; }
     if (active === "speed") {
@@ -3169,7 +3207,15 @@ function mount(node) {
   }
   function renderTruth(mode) {
     const assetIssues = selectedH3AssetCompatibility(node, mode);
-    const values = [["Sampling recipe", samplingRecipeLabel(node)], ["Native video decoder", String(widget(node,"h3_video_decoder")?.value || "native") === "sol" ? "SOL · AUTO LOAD · DECODE ONLY" : "CONNECTED H3 VAE"], ["Generation authority", node.properties?.iamccs_settings_master ? "SETTINGS PRO" : "SHOTBOARD / INITIAL"], ["Duration authority", node.properties?.iamccs_settings_master ? `SETTINGS PRO · ${widget(node,"duration_seconds")?.value ?? "—"} s · synced to Shotboard` : `SHOTBOARD · ${widget(node,"duration_seconds")?.value ?? "—"} s`], ["Mode", `${mode} · Settings PRO when connected`], ["Editorial authority", "SHOTBOARD · prompts, guides, media, timeline and audio"], ["Asset compatibility", assetIssues.some(([kind]) => kind === "error") ? "INCOMPATIBLE" : assetIssues.length ? "REVIEW" : "COMPATIBLE"], ["VRAM preset", friendly(widget(node, "performance_profile")?.value)], ["Memory contract", `${widget(node,"motion_context_window_frames")?.value ?? "—"} frames · ${widget(node,"h3_exact_chunk_rows")?.value ?? "—"} rows`], ["Guide window", String(mode) === "longvid_guides" ? selectedGuideWindowStrategy(node) : "N/A"], ["Extension engine", (String(mode) === "fl2va_extended_av" || (String(mode) === "t2va_continuous" && Number(widget(node,"duration_seconds")?.value) > 15)) ? `${String(widget(node,"extended_av_window_policy")?.value || "max_native") === "max_native" ? "MAX NATIVE · 345f technical window" : "PROFILE WINDOW"} · ${friendly(widget(node,"extended_av_profile")?.value)} context · MASKED + EXACT` : "OFF"], ["Sampling / legacy profile", friendly(widget(node, "acceleration")?.value)], ["Speed adapter (Turbo / FastH3 / SLA)", String(widget(node, "turbo_mode")?.value || "off") === "off" && !["fasth3_dense_6step", "h3_sla"].includes(String(widget(node, "acceleration")?.value || "")) ? "OFF" : (widget(node, "turbo_lora_name")?.value || "MISSING")], ["PDD LoRA", widget(node,"pdd_lora_name")?.value || "OFF"], ["Fused model", widget(node, "fused_turbo_model_name")?.value || "OFF"], ["Effective sampling", `${widget(node, "steps")?.value ?? "—"} steps · ${widget(node, "sampler_name")?.value ?? "—"} · ${widget(node, "scheduler")?.value ?? "—"}`], ["Canvas", `${widget(node, "width")?.value ?? "—"} × ${widget(node, "height")?.value ?? "—"}`], ["ControlNet", widget(node, "h3_controlnet_name")?.value || "OFF"], ["Delivery", widget(node, "upscale_enabled")?.value ? widget(node, "upscale_mode")?.value : "NATIVE"], ["Video Editor", Boolean(widget(node,"h3_editor_enabled")?.value) ? "ON · post-master" : "OFF · direct joined master"]];
+    let timedTextTake = false;
+    if (String(mode) === "t2va_continuous") {
+      try {
+        const timeline = JSON.parse(String(widget(linkedShotboard(node), "timeline_data")?.value || "{}"));
+        timedTextTake = timeline.pan_h3_conditioning_v1?.policy === "evolving"
+          || Boolean(timeline.extended_prompt_blocks?.length || timeline.extendedPromptBlocks?.length);
+      } catch {}
+    }
+    const values = [["Sampling recipe", samplingRecipeLabel(node)], ["Native video decoder", String(widget(node,"h3_video_decoder")?.value || "native") === "sol" ? "SOL · AUTO LOAD · DECODE ONLY" : "CONNECTED H3 VAE"], ["Generation authority", node.properties?.iamccs_settings_master ? "SETTINGS PRO" : "SHOTBOARD / INITIAL"], ["Duration authority", node.properties?.iamccs_settings_master ? `SETTINGS PRO · ${widget(node,"duration_seconds")?.value ?? "—"} s · synced to Shotboard` : `SHOTBOARD · ${widget(node,"duration_seconds")?.value ?? "—"} s`], ["Mode", `${mode} · Settings PRO when connected`], ["Editorial authority", "SHOTBOARD · prompts, guides, media, timeline and audio"], ["Asset compatibility", assetIssues.some(([kind]) => kind === "error") ? "INCOMPATIBLE" : assetIssues.length ? "REVIEW" : "COMPATIBLE"], ["VRAM preset", friendly(widget(node, "performance_profile")?.value)], ["Memory contract", `${widget(node,"motion_context_window_frames")?.value ?? "—"} frames · ${widget(node,"h3_exact_chunk_rows")?.value ?? "—"} rows`], ["Guide window", String(mode) === "longvid_guides" ? selectedGuideWindowStrategy(node) : "N/A"], ["Extension engine", (String(mode) === "fl2va_extended_av" || (String(mode) === "t2va_continuous" && (timedTextTake || Number(widget(node,"duration_seconds")?.value) > 15))) ? `${String(widget(node,"extended_av_window_policy")?.value || "max_native") === "max_native" ? "MAX NATIVE · 345f technical window" : "PROFILE WINDOW"} · ${friendly(widget(node,"extended_av_profile")?.value)} context · MASKED + EXACT` : "OFF"], ["Sampling / legacy profile", friendly(widget(node, "acceleration")?.value)], ["Speed adapter (Turbo / FastH3 / SLA)", String(widget(node, "turbo_mode")?.value || "off") === "off" && !["fasth3_dense_6step", "h3_sla"].includes(String(widget(node, "acceleration")?.value || "")) ? "OFF" : (widget(node, "turbo_lora_name")?.value || "MISSING")], ["PDD LoRA", widget(node,"pdd_lora_name")?.value || "OFF"], ["Fused model", widget(node, "fused_turbo_model_name")?.value || "OFF"], ["Effective sampling", `${widget(node, "steps")?.value ?? "—"} steps · ${widget(node, "sampler_name")?.value ?? "—"} · ${widget(node, "scheduler")?.value ?? "—"}`], ["Canvas", `${widget(node, "width")?.value ?? "—"} × ${widget(node, "height")?.value ?? "—"}`], ["ControlNet", widget(node, "h3_controlnet_name")?.value || "OFF"], ["Delivery", widget(node, "upscale_enabled")?.value ? widget(node, "upscale_mode")?.value : "NATIVE"], ["Video Editor", Boolean(widget(node,"h3_editor_enabled")?.value) ? "ON · post-master" : "OFF · direct joined master"]];
     values.splice(1,0,["Attention & memory",attentionLabel(node)]);
     if (selectedDelivery(node) === "plate-refine") {
       values.find(([label]) => label === "Delivery")[1] = "H3 PLATE REFINE · 2ND PASS";

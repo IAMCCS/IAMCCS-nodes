@@ -1,4 +1,24 @@
-# 1.5.8 - H3 IAMCCS utilities (2026-10-16)
+## 1.5.9 — 2026-12-01 — IAMCCS_GrayTracker added + bugs fixed
+
+### Added and updated
+
+- IAMCCS_GrayTracker: performer-preserving gray guides with automatically tracked background markers, plain-gray mode, marker appearance controls, relative-depth styling and diagnostic outputs.
+- Visual SAM subject selection for the standalone node and the H3 Settings PRO preparation route.
+- R49 SAM / GrayTracker Guide + Preview, with preparation-only inspection and optional video export before H3 sampling.
+- IAMCCS H3 Prompter GrayTracking Reference mode, separating character appearance, target environment and source performance in editable structured direction.
+- PostCorrect image correction tools, authoring and acting controls, and CinePost look updates included in 1.5.9.
+
+### Fixes
+
+- H3 extended AV and evolving conditioning: corrected phase alignment, technical pre-roll and authored timing handling.
+- H3 authoring: preserved global prompt authority and separated timed local direction from global text.
+- CharSwap source handling: corrected optional media/audio prompt handling.
+- Final finishing: recognised the supported ReCaVSR 2.5 scale.
+- Shotboard exporter: appended the video output while retaining existing output order.
+
+See [the quickstart](docs/H3_IAMCCS_UTILITIES_1.5.9.md) for setup and limitations.
+
+## 1.5.8 - H3 IAMCCS utilities (2026-10-16)
 
 - Add LoRA-based Character Swap and reference-image environment editing, plus a dedicated video VFX edit mode and Prompter media routing.
 - Make native single-pass delivery the SwapChar default; expose the optional H3 Detail second pass through synchronized Native and mode-engine controls.
@@ -350,5 +370,5 @@ Notes:
 ## 🆕 Version 1.2.0 — LightX2V Update
 Extended support for WAN 2.2 LoRA models (LightX2V).
 
-This release introduces a new node — **LightX2V (Remap)** — which supports both **WAN 2.2 high and low LoRA models** as well as **character LoRAs**.  
+This release introduces a new node — **LightX2V (Remap)** — which supports both **WAN 2.2 high and low LoRA models** as well as **character LoRAs**.
 For detailed compatibility, check the following list of LoRAs supported by each node:

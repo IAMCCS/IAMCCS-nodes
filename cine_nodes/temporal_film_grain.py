@@ -983,6 +983,24 @@ def _apply_analog_color_look(frame: torch.Tensor, look: str) -> torch.Tensor:
     return result.clamp(0.0, 1.0)
 
 
+# Display-referred print interpretations. Each row defines RGB sensitivity,
+# S-curve mix, black floor and paper white. They are creative grades.
+BW_PRINTS = {
+    "bw_panchromatic_soft": ((0.30, 0.55, 0.15), 0.22, 0.028, 0.966),
+    "bw_ortho_silver": ((0.06, 0.61, 0.33), 0.52, 0.012, 0.986),
+    "bw_pushed_hard": ((0.37, 0.51, 0.12), 0.94, 0.003, 0.998),
+}
+FILM_PRINTS = ("original_pipeline", "color_print", *BW_PRINTS)
+
+
+def _monochrome_print(frame, stock):
+    weights, contrast, black, white = BW_PRINTS[stock]
+    grey = sum(frame[..., channel] * weight for channel, weight in enumerate(weights))
+    curve = grey.square() * (3.0 - 2.0 * grey)
+    density = black + (white - black) * torch.lerp(grey, curve, contrast)
+    return density.unsqueeze(-1).expand_as(frame)
+
+
 def _apply_cine_post_effects(
     frame: torch.Tensor,
     settings: dict[str, float | int | str],
@@ -1471,7 +1489,7 @@ class IAMCCS_CinePostEfxV2:
                 "vertical_roll_randomness": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "display": "slider"}),
                 "head_switch_randomness": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "display": "slider"}),
             },
-            "optional": {"grain_plate": ("IMAGE",)},
+            "optional": {"grain_plate": ("IMAGE",), "film_print": (FILM_PRINTS,)},
         }
 
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
@@ -1558,12 +1576,13 @@ class IAMCCS_CinePostEfxV2:
         vertical_roll_randomness=0.0,
         head_switch_randomness=0.0,
         grain_plate=None,
+        film_print="original_pipeline",
     ):
         if not torch.is_tensor(images) or images.ndim != 4 or images.shape[-1] not in (3, 4):
             raise ValueError("IAMCCS-CinePostEfx-v2 expects an IMAGE batch in BHWC RGB/RGBA format")
 
         settings = {
-            "engine": engine, "input_transfer": input_transfer,
+            "engine": engine, "input_transfer": input_transfer, "film_print": film_print,
             "blend_method": blend_method, "strength": strength,
             "grain_size_4k_px": grain_size_4k_px, "softness": softness, "roughness": roughness,
             "complexity": complexity, "temporal_correlation": temporal_correlation,
@@ -1621,6 +1640,11 @@ class IAMCCS_CinePostEfxV2:
                 settings.update(lens_preset_values)
 
         engine = str(settings["engine"])
+        film_print = settings["film_print"] or "original_pipeline"
+        if film_print not in FILM_PRINTS:
+            raise ValueError(f"Unknown CinePost print process: {film_print}")
+        print_last = film_print != "original_pipeline"
+        monochrome = film_print in BW_PRINTS
         input_transfer = str(settings["input_transfer"])
         blend_method = str(settings["blend_method"])
         strength = float(settings["strength"])
@@ -1682,7 +1706,7 @@ class IAMCCS_CinePostEfxV2:
             or analog_color_look != "neutral"
         )
         lens_enabled = lens_master > 0.0
-        if strength <= 0.0 and not analog_enabled and not lens_enabled:
+        if strength <= 0.0 and not analog_enabled and not lens_enabled and not monochrome:
             return images.clone(), images.new_zeros((batch, height, width)), (
                 f"IAMCCS-CinePostEfx-v2 | engine={engine} | preset={preset} | "
                 f"ui_snapshot={'yes' if snapshot_active else 'legacy'} | bypassed=no_effects_enabled"
@@ -1722,7 +1746,7 @@ class IAMCCS_CinePostEfxV2:
                 common = plate.mean(dim=1, keepdim=True)
                 colour_field = plate[0].permute(1, 2, 0)
             else:
-                layer_count = 3 if float(chroma_amount) > 0.0 else 1
+                layer_count = 3 if not monochrome and float(chroma_amount) > 0.0 else 1
                 emulsion_layers = _pro_emulsion_layers(
                     height,
                     width,
@@ -1764,6 +1788,13 @@ class IAMCCS_CinePostEfxV2:
             frame_display = images[frame_index, ..., :3].to(torch.float32).clamp(0.0, 1.0)
             if lens_enabled:
                 frame_display = _apply_lens_effects(frame_display, settings)
+            if print_last:
+                frame_display = _apply_cine_post_effects(
+                    frame_display, settings, int(frame_start) + frame_index, generator,
+                ).clamp(0.0, 1.0)
+            if monochrome:
+                frame_display = _monochrome_print(frame_display, film_print)
+                noise = common_hwc
             frame_linear = _decode_transfer(frame_display, input_transfer).clamp(0.0, 1.0)
             luma = frame_linear[..., 0] * 0.2126 + frame_linear[..., 1] * 0.7152 + frame_linear[..., 2] * 0.0722
             shadow_position = (luma / 0.58).clamp(0.0, 1.0)
@@ -1810,12 +1841,10 @@ class IAMCCS_CinePostEfxV2:
                 blend = (0.5 + noise * sigma * 1.9).clamp(0.0, 1.0)
                 processed = _soft_light(_encode_transfer(grain_base, input_transfer).clamp(0.0, 1.0), blend)
 
-            processed = _apply_cine_post_effects(
-                processed.clamp(0.0, 1.0),
-                settings,
-                int(frame_start) + frame_index,
-                generator,
-            )
+            if not print_last:
+                processed = _apply_cine_post_effects(
+                    processed.clamp(0.0, 1.0), settings, int(frame_start) + frame_index, generator,
+                )
             output[frame_index, ..., :3] = processed.clamp(0.0, 1.0).to(original_dtype)
             # Neutral grey is zero grain; unlike an absolute map, this reveals
             # both positive and negative full-frame structure.
@@ -1835,7 +1864,7 @@ class IAMCCS_CinePostEfxV2:
             f"IAMCCS-CinePostEfx-v2 | engine={engine} | preset={preset} | blend={blend_method} | "
             f"transfer={input_transfer} | frames={batch} | {width}x{height} | strength={float(strength):.3f} | "
             f"grain_size_4k={float(grain_size_4k_px):.2f}px | resolved={resolved_size:.2f}px | "
-            f"profile={grain_profile} | softness={float(softness):.2f} | roughness={float(roughness):.2f} | "
+            f"profile={grain_profile} | print={film_print} | softness={float(softness):.2f} | roughness={float(roughness):.2f} | "
             f"complexity={int(complexity)} | microcontrast={texture_microcontrast:.2f} | "
             f"temporal_correlation={correlation:.2f} | analog_effects={'yes' if analog_enabled else 'no'} | "
             f"analog_look={analog_color_look} | analog_mix={float(settings['analog_mix']):.2f} | "

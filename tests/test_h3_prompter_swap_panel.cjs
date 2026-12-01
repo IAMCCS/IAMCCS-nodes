@@ -23,14 +23,14 @@ function panel(nodes,mode='v2va_face_swap_lora',video=null){
     Option:function(label,value){return {textContent:label,value};},
     api:{fetchApi(){throw Error('Opening the panel must not run AI or inspect video');}},
     aiStatus:{},SWAPCHAR_REQUEST:'Replace the character',SWAPCHAR_PROMPT:'Current swap prompt',VFX_EDIT_PROMPT:'Current VFX prompt',
-    commit(){commits++;},snapshotProject(){},renderControls(){},renderPreview(){},modeButtons,center,
+    commit(){commits++;},snapshotProject(){},renderControls(){},renderPreview(){},modeButtons,center,currentModeKey:()=>`t2va`,
   });
   vm.runInContext(extract('function widget(','function setWidget(')+
     extract('function el(','function downloadProject(')+
     extract('function nodeType(','function shotboardsForPrompter(')+
     extract('    const editGraphNodes =','    const renderSections =')+
     '\nconst renderSections=()=>{center.replaceChildren();center.appendChild(renderEditMedia());};\n'+
-    extract('    modeButtons.forEach((item, key) => {','    targetButtons.forEach(')+
+    extract('    modeButtons.forEach((item, presetKey) => {','    targetButtons.forEach(')+
     '\nglobalThis.mediaConfig=editMediaConfig;',context);
   modeButtons.get(mode).onclick();
   assert.equal(commits,1);

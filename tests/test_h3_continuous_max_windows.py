@@ -46,14 +46,17 @@ class MaximumWindowTests(unittest.TestCase):
                     p = plan(root=root, evolving=evolving)
                     self.assertEqual(p["chunks"][0]["task_mode"], root)
                     self.assertEqual(p["chunk_max_frames"], 345)
-                    self.assertEqual([c["visible_frame_count"] for c in p["chunks"]], [311, 272, 137])
-                    self.assertEqual([c["frame_count"] for c in p["chunks"]], [345, 345, 226])
+                    self.assertEqual([c["visible_frame_count"] for c in p["chunks"]],
+                                     [345, 306, 69] if evolving else [311, 272, 137])
+                    self.assertEqual([c["frame_count"] for c in p["chunks"]],
+                                     [345, 345, 124] if evolving else [345, 345, 226])
                     self.assertEqual(sum(c["unique_frames"] for c in p["chunks"]), 720)
                     cursor = 0
                     for i, c in enumerate(p["chunks"]):
                         self.assertEqual(c["timeline_start_frame"], cursor)
                         self.assertEqual(c["extended_av_context_prefix_frames"], 39 if i else 0)
-                        self.assertEqual(c["extended_av_boundary_runway_frames"], 34)
+                        self.assertEqual(c["extended_av_phase_preroll_frames"], 0)
+                        self.assertEqual(c["extended_av_boundary_runway_frames"], 0 if evolving else 34)
                         self.assertEqual(c["frame_count"] % 17, 5)
                         self.assertLessEqual(c["frame_count"], 362)
                         cursor += c["unique_frames"]
@@ -63,6 +66,14 @@ class MaximumWindowTests(unittest.TestCase):
         self.assertEqual(p["chunk_max_frames"], 192)
         self.assertEqual(p["chunks"][0]["visible_frame_count"], 158)
         self.assertEqual(len(p["chunks"]), 6)
+        evolving = plan(policy="profile", root="i2va", evolving=True)
+        chunks = evolving["chunks"]
+        self.assertEqual([c["visible_frame_count"] for c in chunks], [192, 153, 153, 153, 69])
+        self.assertEqual([c["frame_count"] for c in chunks], [192, 192, 192, 192, 124])
+        for parent in chunks[:-1]:
+            _, preroll = EXT.parent_pin_geometry(parent["extended_av_editorial_endpoint_raw_frame"], 39)
+            self.assertEqual(preroll, 0)
+        self.assertFalse(evolving["mode_contract"]["decoded_crossfade"])
 
     def test_remainders_do_not_create_gaps_or_extra_delivered_frames(self):
         for frames in (361, 362, 384, 583, 584, 720, 1440, 311 + 272 * 3):
@@ -89,10 +100,12 @@ class MaximumWindowTests(unittest.TestCase):
     def test_evolving_beats_keep_global_timing_in_longer_windows(self):
         p = plan(root="i2va", evolving=True)
         self.assertIn("Walk steadily.", p["chunks"][0]["prompt"])
-        self.assertIn("Turn toward the river.", p["chunks"][0]["prompt"])
+        self.assertIn("Timeline 10.00s to 14.38s: Turn toward the river.", p["chunks"][0]["prompt"])
         self.assertNotIn("Run along the bank.", p["chunks"][0]["prompt"])
+        self.assertIn("Turn toward the river.", p["chunks"][1]["prompt"])
         self.assertNotIn("Walk steadily.", p["chunks"][1]["prompt"])
-        self.assertIn("Run along the bank.", p["chunks"][1]["prompt"])
+        self.assertIn("Timeline 7.25s to 14.38s: Run along the bank.", p["chunks"][1]["prompt"])
+        self.assertIn("Run along the bank.", p["chunks"][2]["prompt"])
         for c in p["chunks"]:
             self.assertTrue(c.get("conditioning_revision"))
             for binding in c["conditioning_beat_bindings"]:

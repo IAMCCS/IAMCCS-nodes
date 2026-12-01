@@ -543,6 +543,19 @@ def _split_h3_structured_prompt(value: Any) -> tuple[list[str], dict[str, str]]:
     return headings, sections
 
 
+_WORDLESS_DIRECTION = re.compile(
+    r"\b(?:wordless(?: acting| performance)?|no (?:spoken words|words|dialogue|speech|talking)"
+    r"|(?:does|do|will|must|should)\s+not\s+(?:speak|talk)"
+    r"|(?:doesn['’]t|don['’]t|won['’]t)\s+(?:speak|talk)"
+    r"|non[- ]verbal (?:acting|performance|reactions? only))\b",
+    re.IGNORECASE,
+)
+_SILENT_SOUNDTRACK = re.compile(
+    r"\b(?:complete silence|silent soundtrack|no (?:sound|audio) at all|no audio|mute audio)\b",
+    re.IGNORECASE,
+)
+
+
 def _compose_prompt(
     *,
     global_prompt: str,
@@ -579,6 +592,21 @@ def _compose_prompt(
         if audio_prompt:
             sound_parts = [structured.get("overall_soundscape", "").strip(), _text(audio_prompt)]
             structured["overall_soundscape"] = "\n\n".join(part for part in sound_parts if part).strip() or "N/A"
+
+        if visual_key == "integrated_multimodal_description":
+            description = structured[visual_key]
+            soundscape = structured.get("overall_soundscape", "").strip()
+            creative_text = "\n".join(structured.values())
+            if (
+                _WORDLESS_DIRECTION.search(description + "\n" + soundscape)
+                and not _SILENT_SOUNDTRACK.search(creative_text)
+                and not re.search(r"<(?:d\b|Audio\s+\d+)", creative_text, re.IGNORECASE)
+            ):
+                wordless_sound = "Human reactions are wordless. Breathing and physical movement carry the performance."
+                if soundscape.upper() in {"", "N/A"}:
+                    soundscape = "Quiet environmental ambience continues throughout the take."
+                if wordless_sound not in soundscape:
+                    structured["overall_soundscape"] = f"{soundscape} {wordless_sound}"
 
         return "\n\n".join(
             f"{heading}:\n{structured.get(heading, '').strip() or 'N/A'}"
@@ -2226,7 +2254,12 @@ def build_shotplan(
         rows = [row for row in _timeline_rows(timeline)
                 if _text(row.get("type", "image")).lower() not in {"audio", "motion", "video"}
                 and not _bool(row.get("placeholder"), False)]
-        if len(rows) <= 1 and float(duration_seconds) > 15.0 + 1e-6:
+        schedule = timeline.get("pan_h3_conditioning_v1") or {}
+        evolving = isinstance(schedule, dict) and schedule.get("policy") == "evolving"
+        evolving = evolving or bool(timeline.get("extended_prompt_blocks") or timeline.get("extendedPromptBlocks"))
+        if evolving and len(rows) > 1:
+            raise ValueError("T2VA Evolving needs a single text-only take. Remove extra Shotboard slots.")
+        if len(rows) <= 1 and (evolving or float(duration_seconds) > 15.0 + 1e-6):
             local = rows[0] if rows else {}
             global_prompt = _compose_prompt(
                 global_prompt=global_prompt, local_prompt=_slot_prompt(local),
@@ -2289,6 +2322,49 @@ def build_shotplan(
                 "Runway/soft masks move the handover inside the pin and need a "
                 "lineage-aware parent cut; they will be re-exposed only with that assembler."
             )
+        conditioning = _conditioning_schedule_module()
+        conditioning_schedule = conditioning.validate_schedule(timeline.get("pan_h3_conditioning_v1"))
+        # The visible Extended Prompt blocks are the editorial authority.  The
+        # serialized schedule is a cache used by older workflows; whenever
+        # blocks exist, rebuild the backend contract from their exact timeline
+        # positions so moving or editing a block changes the sampled chunk.
+        extended_prompt_blocks = timeline.get("extended_prompt_blocks", timeline.get("extendedPromptBlocks", []))
+        if isinstance(extended_prompt_blocks, list) and extended_prompt_blocks:
+            block_beats = []
+            for block_index, block in enumerate(extended_prompt_blocks):
+                if not isinstance(block, dict) or block.get("enabled", True) is False:
+                    continue
+                start = max(0, int(block.get("start_frame", block.get("start", 0)) or 0))
+                end = int(block.get("end_frame", start + int(block.get("length", 1) or 1)) or (start + 1))
+                action = _text(block.get("prompt", block.get("action", "")))
+                if end <= start or not action:
+                    continue
+                block_beats.append({
+                    "id": _text(block.get("id")) or f"extended_prompt_{block_index + 1}",
+                    "start_frame": start,
+                    "end_frame": end,
+                    "action": action,
+                    "source_line": block_index + 1,
+                })
+            if block_beats:
+                conditioning_schedule = conditioning.validate_schedule({
+                    "schema": conditioning.SCHEMA,
+                    "policy": "evolving",
+                    "global_context": _text(global_prompt),
+                    "beats": block_beats,
+                    "reference_calls": (conditioning_schedule or {}).get("reference_calls", []),
+                    "source": "shotboard_extended_prompt_blocks",
+                })
+        if conditioning_schedule:
+            # The schedule owns only timed beat selection. The visible
+            # Shotboard global prompt is always queue truth, including after
+            # the user edits it following a Prompter injection. Never let a
+            # serialized Prompter-era global_context resurrect stale text.
+            conditioning_schedule = {
+                **conditioning_schedule,
+                "global_context": _text(global_prompt),
+            }
+        evolving = bool(conditioning_schedule and conditioning_schedule["policy"] == "evolving")
         contract = extended.resolve_contract(
             profile=extended_av_profile,
             window_policy=extended_av_window_policy if extended_av_root_task in {"t2va", "i2va"} else "profile",
@@ -2304,7 +2380,11 @@ def build_shotplan(
             soft_audio_handover_ms=extended_av_soft_audio_handover_ms,
             boundary_polish_ms=extended_av_boundary_polish_ms,
             boundary_polish_strength=extended_av_boundary_polish_strength,
+            boundary_runway_frames=0 if evolving else extended.DEFAULT_BOUNDARY_RUNWAY_FRAMES,
         )
+        if evolving:
+            contract["boundary_runway_mode"] = "off"
+            contract["boundary_runway_policy"] = "off"
         contract["video_only"] = audio_mode == "h3_custom_audio_drive"
         contract["audio_authority"] = "locked_master" if contract["video_only"] else "native_h3"
         base = _longvid_guide_plan(
@@ -2369,59 +2449,26 @@ def build_shotplan(
         template = dict(old_chunks[0]) if old_chunks and isinstance(old_chunks[0], dict) else {}
         chunks = []
         prompt_map = []
-        conditioning = _conditioning_schedule_module()
-        conditioning_schedule = conditioning.validate_schedule(timeline.get("pan_h3_conditioning_v1"))
-        # The visible Extended Prompt blocks are the editorial authority.  The
-        # serialized schedule is a cache used by older workflows; whenever
-        # blocks exist, rebuild the backend contract from their exact timeline
-        # positions so moving or editing a block changes the sampled chunk.
-        extended_prompt_blocks = timeline.get("extended_prompt_blocks", timeline.get("extendedPromptBlocks", []))
-        if isinstance(extended_prompt_blocks, list) and extended_prompt_blocks:
-            block_beats = []
-            for block_index, block in enumerate(extended_prompt_blocks):
-                if not isinstance(block, dict) or block.get("enabled", True) is False:
+        if evolving:
+            last_end = 0
+            for beat in sorted(conditioning_schedule["beats"], key=lambda item: item["start_frame"]):
+                start, end = beat["start_frame"], min(authored_total, beat["end_frame"])
+                if start >= end:
                     continue
-                start = max(0, int(block.get("start_frame", block.get("start", 0)) or 0))
-                end = int(block.get("end_frame", start + int(block.get("length", 1) or 1)) or (start + 1))
-                action = _text(block.get("prompt", block.get("action", "")))
-                if end <= start or not action:
-                    continue
-                block_beats.append({
-                    "id": _text(block.get("id")) or f"extended_prompt_{block_index + 1}",
-                    "start_frame": start,
-                    "end_frame": end,
-                    "action": action,
-                    "source_line": block_index + 1,
-                })
-            if block_beats:
-                conditioning_schedule = conditioning.validate_schedule({
-                    "schema": conditioning.SCHEMA,
-                    "policy": "evolving",
-                    "global_context": _text(global_prompt),
-                    "beats": block_beats,
-                    "reference_calls": (conditioning_schedule or {}).get("reference_calls", []),
-                    "source": "shotboard_extended_prompt_blocks",
-                })
-        if conditioning_schedule:
-            # The schedule owns only timed beat selection. The visible
-            # Shotboard global prompt is always queue truth, including after
-            # the user edits it following a Prompter injection. Never let a
-            # serialized Prompter-era global_context resurrect stale text.
-            conditioning_schedule = {
-                **conditioning_schedule,
-                "global_context": _text(global_prompt),
-            }
+                if start < last_end:
+                    raise ValueError("Evolving Local prompt blocks overlap. Set one active prompt per time range in Shotboard.")
+                last_end = end
         editorial_cursor = 0
         chunk_index = 0
 
         while editorial_cursor < authored_total:
-            prefix = overlap if chunk_index > 0 else 0
+            prefix = overlap if chunk_index else 0
             remaining = authored_total - editorial_cursor
 
-            # R47 universal hidden-boundary runway. Every sample deliberately
-            # continues beyond its editorial endpoint. H3 may reinterpret the
-            # composition near the physical end of a native window, but those
-            # frames are technical-only and never reach delivery or lineage.
+            # Evolving uses the full shared AV window for every reusable
+            # parent. A Local's authored time affects the conditioning inside
+            # the window, never the cut or the phase of the inherited pin.
+            # Continuous retains the aligned hidden runway.
             capacity = window - prefix - boundary_runway
             if capacity < 1:
                 raise ValueError(
@@ -2429,20 +2476,15 @@ def build_shotplan(
                     f"window={window} prefix={prefix} runway={boundary_runway}."
                 )
             visible = min(capacity, remaining)
-            is_final_editorial_chunk = remaining <= capacity
-            if is_final_editorial_chunk:
-                required = prefix + visible + boundary_runway
-                raw_frames = align_h3_frames(required)
-                if raw_frames > window:
-                    raise ValueError(
-                        "FL2VA Extended AV final run cannot fit visible suffix + hidden runway: "
-                        f"prefix={prefix} visible={visible} runway={boundary_runway} "
-                        f"required={required}f legal={raw_frames}f window={window}f."
-                    )
-                grid_padding = raw_frames - required
-            else:
-                raw_frames = window
-                grid_padding = 0
+            required = prefix + visible + boundary_runway
+            raw_frames = align_h3_frames(required) if visible == remaining else window
+            if raw_frames > window:
+                raise ValueError(
+                    "FL2VA Extended AV run cannot fit visible suffix + hidden runway: "
+                    f"prefix={prefix} visible={visible} runway={boundary_runway} "
+                    f"required={required}f legal={raw_frames}f window={window}f."
+                )
+            grid_padding = raw_frames - required
 
             padding = boundary_runway + grid_padding
 
@@ -2500,13 +2542,14 @@ def build_shotplan(
                 "guides": local_guides,
                 "prompt_guide_bindings": [],
                 "extended_av_context_prefix_frames": int(prefix),
-                "extended_av_trim_head_frames": int(extended.handover_frames(overlap, contract) if chunk_index > 0 else 0),
+                "extended_av_phase_preroll_frames": 0,
+                "extended_av_trim_head_frames": int(extended.handover_frames(overlap, contract) if chunk_index else 0),
                 "extended_av_sample_frames": int(raw_frames),
                 "extended_av_boundary_runway_frames": int(boundary_runway),
                 "extended_av_grid_padding_frames": int(grid_padding),
                 "extended_av_padding_frames": int(padding),
                 "extended_av_editorial_endpoint_raw_frame": int(prefix + visible),
-                "extended_av_boundary_protection": "hidden_runway",
+                "extended_av_boundary_protection": "hidden_runway" if boundary_runway else "none",
                 "extended_av_role": "extend" if chunk_index > 0 else "root",
                 "extended_av_place": "before" if chunk_index > 0 else "",
                 "extended_av_retain_overlap": False,
@@ -2518,10 +2561,24 @@ def build_shotplan(
                 context_prefix_frames=prefix,
                 fps=H3_FPS,
             )
+            if resolved_conditioning or _WORDLESS_DIRECTION.search(_text(global_prompt)):
+                h3_global = _text(global_prompt)
+                headings, _ = _split_h3_structured_prompt(h3_global)
+                if not headings:
+                    h3_global = (f"integrated_multimodal_description:\n[Shot 1] {h3_global}"
+                                 "\n\noverall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A")
+                sample_prompt = _compose_prompt(
+                    global_prompt=h3_global,
+                    local_prompt=resolved_conditioning["local_prompt"] if resolved_conditioning else "",
+                    audio_prompt="",
+                    prompt_mapping="global_plus_local",
+                )
+                if resolved_conditioning and chunk["task_mode"] == "i2va":
+                    sample_prompt = ("For the target video, at 0.00 seconds into the target video, "
+                                     "<Picture 1> (from [Shot 1]) is fully referenced.\n\n" + sample_prompt)
+                chunk.update({"prompt": sample_prompt, "creative_prompt": sample_prompt})
             if resolved_conditioning:
                 chunk.update({
-                    "prompt": resolved_conditioning["prompt"],
-                    "creative_prompt": resolved_conditioning["prompt"],
                     "local_prompt": resolved_conditioning["local_prompt"],
                     "conditioning_revision": resolved_conditioning["conditioning_revision"],
                     "conditioning_beat_bindings": resolved_conditioning["beat_bindings"],
@@ -2554,7 +2611,7 @@ def build_shotplan(
         base["duration_frames"] = int(authored_total)
         base.update({
             "schema_version": max(14, int(base.get("schema_version", 0) or 0)),
-            "backend_revision": "r47-extend-style-v4-boundary-runway",
+            "backend_revision": "r49-evolving-native-av-windows" if evolving else "r47-extend-style-v4-boundary-runway",
             "backend_variant": "iamccs_fl2va_extend_style_v4_boundary_runway",
             "task_mode": extended.EXTENDED_AV_MODE,
             "generation_mode": extended.EXTENDED_AV_MODE,
@@ -2578,7 +2635,7 @@ def build_shotplan(
                 "same_time_handover": False,
                 "masked_pin_trimmed_delivery": True,
                 "boundary_runway_frames": int(boundary_runway),
-                "boundary_runway_policy": "hidden_tail_trimmed_never_inherited",
+                "boundary_runway_policy": contract["boundary_runway_policy"],
                 "decoded_crossfade": False,
                 "pixel_crossfade_between_different_times": False,
                 "joint_refine_mode": contract["joint_refine_mode"],

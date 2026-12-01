@@ -23,6 +23,7 @@ import urllib.request
 from typing import Any
 
 from .iamccs_h3_native_prompt import native_json_chat, native_models, run_ai_request
+from .iamccs_prompter_acting import ACTING_BLOCK, ACTING_REF, ACTING_TAG, acting_instructions, prepare_acting, render_acting, restore_acting
 
 
 SUPERNODE_LINX_TYPE = "IAMCCS_SUPERNODE_LINX"
@@ -65,6 +66,8 @@ def _normalise_task_mode(value: Any) -> str:
 
 
 MODE_SECTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "graytracking_reference": tuple((key, key) for key in (
+        "subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music")),
     "v2va_face_swap_lora": (("swap_prompt", "CHARACTER SWAP PROMPT"),),
     "ref2va_vfx_edit": (("vfx_prompt", "VFX EDIT PROMPT"),),
     "reference_image": (
@@ -328,12 +331,13 @@ def _parse_seconds_token(value: str) -> float:
     return float(token)
 
 
-def parse_evolving_timeline(value: Any, *, duration_seconds: float | None = None, fps: int = 24) -> list[dict[str, Any]]:
+def parse_evolving_timeline(value: Any, *, duration_seconds: float | None = None, fps: int = 24,
+                            allow_open_end: bool = False) -> list[dict[str, Any]]:
     """Parse readable timed actions into the H3 evolving beat contract."""
     text = str(value or "").strip()
     if not text:
         return []
-    number = r"(?:\d+(?::\d+(?:[.,]\d+)?)?|\d+(?:[.,]\d+)?)"
+    number = r"(?:\d+(?::\d+)?(?:[.,]\d+)?)"
     range_re = re.compile(
         rf"^\s*(?:(?:from|da)\s+)?(?P<start>{number})\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*"
         rf"(?:-|–|—|to|a|fino\s+a)\s*(?P<end>{number})\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*[:;,\-]?\s*(?P<action>.+)$",
@@ -346,7 +350,7 @@ def parse_evolving_timeline(value: Any, *, duration_seconds: float | None = None
     )
     parsed: list[dict[str, Any]] = []
     for line_number, raw_line in enumerate(text.splitlines(), 1):
-        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", raw_line).strip()
+        line = re.sub(r"^\s*(?:[-*•]\s*|\d+[.)]\s+)", "", raw_line).strip()
         if not line:
             continue
         match = range_re.match(line) or point_re.match(line)
@@ -358,7 +362,9 @@ def parse_evolving_timeline(value: Any, *, duration_seconds: float | None = None
         start = _parse_seconds_token(match.group("start"))
         end_token = match.groupdict().get("end")
         end = _parse_seconds_token(end_token) if end_token else None
-        action = str(match.group("action") or "").strip(" .:-")
+        action = str(match.group("action") or "").strip(" :-")
+        if not re.search(r"<Subject\s+[1-9][0-9]*>\s*:", action, re.I):
+            action = action.strip(".")
         if start < 0 or (end is not None and end <= start) or not action:
             raise ValueError(f"Invalid evolving event at line {line_number}.")
         parsed.append({"start_seconds": start, "end_seconds": end, "action": action, "line": line_number})
@@ -371,17 +377,17 @@ def parse_evolving_timeline(value: Any, *, duration_seconds: float | None = None
         end = item["end_seconds"] if item["end_seconds"] is not None else following
         if end is None:
             end = limit
-        if end is None:
+        if end is None and not allow_open_end:
             raise ValueError("The final Evolving event needs an end second or the Shotboard duration.")
         if limit is not None:
             if start >= limit:
                 raise ValueError(f"Evolving event at {start:g}s starts outside the {limit:g}s Shotboard duration.")
             end = min(float(end), limit)
-        if float(end) <= start:
+        if end is not None and float(end) <= start:
             raise ValueError(f"Evolving event at {start:g}s has no positive duration.")
         beats.append({
             "id": f"beat_{index + 1}", "start_frame": round(start * fps),
-            "end_frame": round(float(end) * fps), "action": item["action"], "source_line": item["line"],
+            "end_frame": round(float(end) * fps) if end is not None else None, "action": item["action"], "source_line": item["line"],
         })
     return beats
 
@@ -509,7 +515,7 @@ def _canonicalize_evolving_timeline(value: Any) -> str:
     # Models may wrap valid timestamps in brackets. Strip that formatting,
     # keeping the authored times and action text unchanged.
     value = re.sub(r"\[(\d+(?:\.\d+)?\s*(?:-|–)\s*\d+(?:\.\d+)?\s*(?:seconds?|sec|s))\]", r"\1:", str(value or ""), flags=re.I)
-    number = r"(?:\d+(?::\d+(?:[.,]\d+)?)?|\d+(?:[.,]\d+)?)"
+    number = r"(?:\d+(?::\d+)?(?:[.,]\d+)?)"
     unit = r"(?:sec(?:ond(?:s|i)?)?|s)"
     range_text = rf"{number}\s*{unit}?\s*(?:-|–|—|to|a|fino\s+a)\s*{number}\s*{unit}\b\s*[:;,\-]?"
     point_text = rf"(?:at|a|from|da|dal\s+secondo)\s+{number}\s*{unit}\b\s*[:;,\-]?"
@@ -544,7 +550,7 @@ def _validate_canonical_evolving_timeline(value: Any) -> str:
         line = raw.strip()
         if not line:
             continue
-        match = re.match(r"^\s*(?:(?:at|a|from|da|dal\s+secondo)\s+)?(?:\d+(?::\d+(?:[.,]\d+)?)?|\d+(?:[.,]\d+)?)(?:\s*(?:sec(?:ond(?:s|i)?)?|s))?(?:\s*(?:-|–|—|to|a|fino\s+a)\s*(?:\d+(?::\d+(?:[.,]\d+)?)?|\d+(?:[.,]\d+)?)\s*(?:sec(?:ond(?:s|i)?)?|s))?\s*:\s*(.+)$", line, flags=re.I)
+        match = re.match(r"^\s*(?:(?:at|a|from|da|dal\s+secondo)\s+)?(?:\d+(?::\d+)?(?:[.,]\d+)?)(?:\s*(?:sec(?:ond(?:s|i)?)?|s))?(?:\s*(?:-|–|—|to|a|fino\s+a)\s*(?:\d+(?::\d+)?(?:[.,]\d+)?)\s*(?:sec(?:ond(?:s|i)?)?|s))?\s*:\s*(.+)$", line, flags=re.I)
         if not match:
             raise ValueError(f"Evolving phase must start with its timestamp: {line[:120]}")
         action = match.group(1)
@@ -558,11 +564,17 @@ def _validate_canonical_evolving_timeline(value: Any) -> str:
     return text
 
 
+EVOLVING_GLOBAL_TIMING = re.compile(
+    r"(?:^|\n)\s*(?:(?:at|from)\s+)?\d+(?::\d+)?(?:[.,]\d+)?\s*(?:sec(?:ond(?:s|i)?)?|s)?"
+    r"\s*(?:-|–|—|to\b|a\b|:)|\b(?:at|from|after|before|until|during)\s+\d+(?:[.,]\d+)?\s*(?:seconds?|secs?)\b"
+    r"|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)", re.I)
+
+
 def _validate_evolving_global_prompt(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         return text
-    if re.search(r"(?:^|\n)\s*(?:(?:at|from)\s+)?\d+(?::\d+(?:[.,]\d+)?)?\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*(?:-|–|—|to|a|:)|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)", text, flags=re.I):
+    if EVOLVING_GLOBAL_TIMING.search(text):
         raise ValueError("FL2VA Evolving GLOBAL contains timed/action syntax; actions belong only to LOCAL/TIMELINE")
     without_music = re.sub(r"non_diegetic_music:\s*[\s\S]*$", "", text, flags=re.I)
     if re.search(r"(?:^|[.!?]\s+|\n)\s*(?:No\b|Do\s+not\b|Don't\b|Never\b|Without\b|Avoid\b)", without_music, flags=re.I):
@@ -589,6 +601,7 @@ def _positive_h3_text(value: Any) -> str:
     def _hold_dialogue(match):
         protected.append(match.group(0))
         return f"__IAMCCS_DIALOGUE_{len(protected)-1}__"
+    text = ACTING_BLOCK.sub(_hold_dialogue, text)
     text = re.sub(r"<d>.*?</d>", _hold_dialogue, text, flags=re.I | re.S)
 
     # High-frequency filmmaker phrasing translated to the state H3 should render.
@@ -660,7 +673,10 @@ def _positive_h3_text(value: Any) -> str:
     result = re.sub(r"(?:^|[.!?]\s+)(?:No\b|Do\s+not\b|Don't\b|Never\b|Without\b|Avoid\b|Prevent\b|Exclude\b)[^.!?]*(?=[.!?]|$)", " ", result, flags=re.I)
     result = re.sub(r"\s{2,}", " ", result).strip()
     for index, dialogue in enumerate(protected):
-        result = result.replace(f"__IAMCCS_DIALOGUE_{index}__", dialogue)
+        token = f"__IAMCCS_DIALOGUE_{index}__"
+        if ACTING_BLOCK.fullmatch(dialogue):
+            result = result.replace(token + ".", dialogue)
+        result = result.replace(token, dialogue)
     return result
 
 
@@ -722,7 +738,7 @@ def _compose_prompt(project: dict[str, Any], task_mode: str, writing_mode: str, 
             blocks.append(resolved["swap_prompt"])
         elif mode == "ref2va_vfx_edit":
             blocks.append(resolved["vfx_prompt"])
-        elif mode in {"ref2va", "reference_image"}:
+        elif mode in {"ref2va", "reference_image", "graytracking_reference"}:
             # MiniMax full-reference mode has six mandatory headings in this
             # exact order. Blank authoring fields become an explicit N/A rather
             # than silently changing the prompt grammar.
@@ -734,7 +750,7 @@ def _compose_prompt(project: dict[str, Any], task_mode: str, writing_mode: str, 
                             body += (f"\n[Shot {int(row['shot'])}] {row.get('character') or 'The character'} "
                                      f"from <Picture {int(row['picture'])}> speaks with the voice identity of <Audio {int(row['audio'])}>. "
                                      "Keep the authored dialogue and timing for this shot.")
-                if body != "N/A":
+                if body != "N/A" and mode != "graytracking_reference":
                     body = (_positive_h3_music(body) if key == "non_diegetic_music"
                             else _positive_h3_text_preserve_dialogue(body)) or "N/A"
                 if key == "summary" and body != "N/A" and not re.match(r"^\[(?:reference generation|keyframe completion|video editing|video continuation|audio reuse|audio reference)(?:\s*\+[^\]]*)?\]", body, flags=re.I):
@@ -939,6 +955,7 @@ def _assistant_instruction(
     target_keys: Any = None,
     images: Any = None,
     request_text: str | None = None,
+    graytracking_markers: bool | None = None,
 ) -> tuple[str, str]:
     mode = _normalise_task_mode(task_mode or "t2va")
     if mode not in MODE_SECTIONS:
@@ -953,6 +970,18 @@ def _assistant_instruction(
         raise ValueError("Select a MiniMax prompt section or write a rough idea before calling the AI")
     visuals = _normalise_ai_images(images)
     mode_rules = {
+        "graytracking_reference": (
+            "Compile the user's actual request into six lowercase REF2VA sections: subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music. "
+            "The connected <Video 1> supplies the exact timed actor performance: pose sequence, gaze, facial expression, mouth articulation, body mechanics, pauses, gestures, screen position, apparent scale and camera trajectory/framing/perspective. "
+            "Attached Pictures supply only their declared identity, wardrobe, environment or style roles. A multi-view sheet depicts one person, not multiple people in the shot. "
+            "Replace the isolated source performer with the requested appearance, and replace the entire neutral gray background with the requested reference environment throughout the continuous shot. "
+            "Reconstruct the environment under the source camera trajectory with coherent perspective, occlusion and parallax. Preserve source distance changes rather than inventing a zoom, independent walk, orbit or camera route. "
+            "When the supplied framing shows feet, preserve each planted foot's time/location, step spacing, weight support, ground contact and shadows on the target ground. Do not force full-body framing on a portrait source. "
+            "Marker state is supplied in user_direction: only when enabled describe moving marks as temporary camera-motion evidence, then remove every mark. With markers OFF describe gray-only guidance and never claim crosses exist. "
+            "Keep exact supplied dialogue, original source audio when requested and source articulation timing. Do not impose chunk silence handles on an aligned source performance. "
+            "Derive subject, environment, style, duration, speech and sound from the current request and supplied references; never copy a stock soldier, forest, ten-second duration or no-dialogue policy. "
+            "Use only available Picture labels. Preserve useful explicit preservation and exclusion clauses; this mode does not filter them away."
+        ),
         "v2va_face_swap_lora": SWAPCHAR_AI_RULE,
         "ref2va_vfx_edit": "Write one concise English prompt beginning with vfx_edit:. State the requested visual effect, its location and motion, then preserve the unrelated performance, identity, camera and layout. The source is an aligned guide video; use ordinary prose without Picture, Subject or Video reference tags. Do not invent dialogue or audio changes.",
         "multi_shot_lipsync": "The connected AudioBoard track owns exact words, timing, pauses and breaths across all guided shots. Keep stable <Subject N> and (SN) speaker labels. Treat each Shotboard image as a distinct [Shot N] opening guide and editorial cut. Preserve the supplied transcript verbatim, visible active-speaker mouth articulation, silent listener behavior, identity, geography and eyelines. Motion Context may bridge hidden technical chunks inside a shot; it must preserve every authored editorial cut. Do not interpolate between separate shot guides or invent dialogue.",
@@ -1023,6 +1052,38 @@ def _assistant_instruction(
             "Return field contents only, without headings, markdown, commentary or reasoning."
         )
     system += "\n" + _official_h3_tag_rules(mode)
+    if mode == "graytracking_reference":
+        system = (
+            "Write a completed MiniMax H3 reference prompt from the filmmaker's REQUEST, not an empty template or a schema example. "
+            f"Return exactly one JSON object with these keys: {selected}. Every selected value must contain meaningful English prompt prose. "
+            "Empty strings are invalid. Use N/A only for an explicitly unused sound or music field. "
+            "subject_definitions must separately define each supplied <Picture N> and <Video 1>; summary includes [reference generation] and states the requested shot; retention_analysis assigns appearance versus performance/camera authority; "
+            "detailed_description describes the continuous transferred performance and environment; overall_soundscape retains or changes sound as requested; non_diegetic_music states only the requested score policy. "
+            "When image analysis is absent, refer to the person/appearance/environment in the connected picture without inventing visual attributes. "
+            "When source framing is unspecified, retain that framing without asserting visible feet, a walk or a full-body shot. Keep any ground-contact instruction conditional on feet actually being visible. "
+            "A reference explicitly declared connected in REQUEST or direction may be named even when visual_context is empty. "
+            "Preserve exact supplied dialogue in its original language; if no transcript is given, retain source audio/articulation without inventing words. "
+            + mode_rules +
+            " The GrayTracking contract overrides new camera suggestions, positive-only filtering and chunk-boundary silence rules."
+        )
+        if isinstance(graytracking_markers, bool):
+            system += (
+                " REQUIRED GUIDE CONTRACT: <Video 1> contains the isolated source performer on neutral gray WITH moving tracking crosses. "
+                "In subject_definitions explicitly identify these crosses as temporary camera-motion cues. In detailed_description explicitly use their displacement "
+                "for target-environment perspective/parallax, replace all gray, and remove every tracking cross. Keep the source camera motion; never call it fixed or locked-off unless REQUEST says so."
+                if graytracking_markers else
+                " REQUIRED GUIDE CONTRACT: <Video 1> contains the isolated source performer on neutral gray WITHOUT tracking markers. "
+                "In subject_definitions explicitly identify gray-only source guidance. In detailed_description replace all gray with the requested environment "
+                "while preserving the source camera motion. Do not invent tracking crosses or call the camera fixed or locked-off unless REQUEST says so."
+            )
+    if mode in {"t2va", "i2va", "fl2va", "l2va"}:
+        system += (
+            "\nIf the brief explicitly requests no words or no speech, keep the performance wordless. "
+            "For a wordless soundtrack, describe the requested ambience, breathing, movement and any requested "
+            "wordless reactions in overall_soundscape. Use N/A there only for explicit complete silence. "
+            "Describe mouth movements as physical acting. Do not turn laughter, a gasp or a wordless shout into dialogue. "
+            "When only a specific character must remain wordless, preserve explicitly authored dialogue for other speakers."
+        )
     if len(system) > 24000:
         raise RuntimeError("MiniMax assistant system prompt exceeds the 7000-token safety envelope")
     user = json.dumps({
@@ -1352,7 +1413,7 @@ def _evolving_timeline_from_request(user_direction: Any) -> str:
         return _validate_canonical_evolving_timeline(text)
     except ValueError:
         pass
-    number = r"(?:\d+(?::\d+(?:[.,]\d+)?)?|\d+(?:[.,]\d+)?)"
+    number = r"(?:\d+(?::\d+)?(?:[.,]\d+)?)"
     point_re = re.compile(
         rf"\b(?:at|a|from|da|dal\s+secondo)\s+(?P<start>{number})\s*(?:sec(?:ond(?:s|i)?)?|s)\b\s*[:;,\-]?\s*",
         flags=re.I,
@@ -1368,6 +1429,8 @@ def _evolving_timeline_from_request(user_direction: Any) -> str:
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         action = re.sub(r"^[\s,;:.\-]+|[\s,;:.\-]+$", "", text[match.end():end]).strip()
+        if ACTING_REF.search(action):
+            action = re.sub(r"[\s,;:.\-]+(?:and\s+)?(?:then|poi|quindi)$", "", action, flags=re.I)
         if action:
             lines.append(f"At {match.group('start')} seconds: {_canonicalize_evolving_action(action)}")
     return _validate_canonical_evolving_timeline("\n".join(lines)) if lines else ""
@@ -1388,6 +1451,7 @@ def rewrite_sections_with_ai(
     vision_model: str = "",
     request_text: str | None = None,
     multitracks: Any = None,
+    graytracking_markers: bool | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     multi_context = multitracks_prompt_context(multitracks, task_mode)
     if multi_context:
@@ -1418,7 +1482,38 @@ def rewrite_sections_with_ai(
                 visual_inputs[0].update(data=base64.b64encode(buffer.getvalue()).decode("ascii"), mime_type="image/jpeg")
         except (OSError, ValueError):
             pass
-    system, user = _assistant_instruction(task_mode, sections, user_direction, target_keys, visual_inputs, request_text)
+    brief, acting_cues = prepare_acting(request_text)
+    mode_name = _normalise_task_mode(task_mode)
+    evolving = mode_name in {"fl2va", "t2va"} and "extended evolving" in str(user_direction or "").lower()
+    timeline_key = "shot_list" if mode_name == "t2va" else "action"
+    acting_field = {
+        "t2va": "acting", "i2va": "acting", "ref2va": "detailed_description", "graytracking_reference": "detailed_description",
+        "audio_driven": "audio_visual_sync", "multi_shot_lipsync": "multishot_shot_plan",
+        "fl2va": "action" if evolving or "fl2va continuous" in str(user_direction or "").lower() else "identity_continuity_locks",
+    }.get(mode_name)
+    if evolving:
+        acting_field = timeline_key
+    direction_for_writer = user_direction
+    if acting_cues:
+        if not acting_field or (isinstance(target_keys, list) and acting_field not in target_keys):
+            raise ValueError("Select a REQUEST action that includes the visual acting field for this mode.")
+        direction_for_writer = str(user_direction or "").replace(request_text.strip(), brief.strip())
+    if ACTING_TAG.search(str(direction_for_writer or "")):
+        raise ValueError("Insert acting blocks in REQUEST so their subject and placement can be preserved.")
+    writer_sections = {key: render_acting(str(value or "")) for key, value in sections.items()}
+    system, user = _assistant_instruction(task_mode, writer_sections, direction_for_writer, target_keys, visual_inputs, brief, graytracking_markers)
+    if evolving:
+        system += (
+            " GLOBAL is a still-frame description: existing subjects, their visible pose and eyeline, setting, "
+            "props, lighting, style and initial framing. Keep actions, reactions, camera moves, dialogue and all timing in LOCAL. "
+            "Put the first authored action in a zero-second LOCAL, then keep each later change at its authored time. "
+            "Never repeat any action in GLOBAL. Use only supplied pictures; in I2VA Picture 1 is the opening image."
+        )
+    system += acting_instructions(acting_cues, (
+        f"Put each cue only in {timeline_key.upper()}, in the correct timed phase. "
+        "Use THEN SUSTAIN for continuing acting."
+        if evolving else f"Put each cue only in {acting_field}."
+    ))
     vision_observations = {}
     selected_vision_model = str(vision_model or "").strip()
     if _normalise_task_mode(task_mode) == "v2va_face_swap_lora" and visual_inputs and not selected_vision_model:
@@ -1613,10 +1708,9 @@ def rewrite_sections_with_ai(
     if not filtered:
         raise RuntimeError("The AI did not return any valid filled MiniMax section")
     if request_text and len(requested) > 1:
-        brief = re.sub(r"\W+", " ", request_text).strip().casefold()
-        if all(re.sub(r"\W+", " ", value).strip().casefold() == brief for value in filtered.values()):
+        normalized_brief = re.sub(r"\W+", " ", request_text).strip().casefold()
+        if all(re.sub(r"\W+", " ", value).strip().casefold() == normalized_brief for value in filtered.values()):
             raise RuntimeError("The AI echoed REQUEST instead of writing H3 fields. Your existing prompt was kept; retry with another writer model.")
-    mode_name = _normalise_task_mode(task_mode)
     if mode_name == "v2va_face_swap_lora":
         text = str(filtered.get("swap_prompt") or "").strip()
         if text == SWAPCHAR_REQUEST:
@@ -1649,29 +1743,74 @@ def rewrite_sections_with_ai(
         for key in ("overall_soundscape", "non_diegetic_music"):
             if key in requested:
                 filtered[key] = "N/A"
-    if mode_name == "fl2va" and "extended evolving" in str(user_direction or "").lower():
-        raw_timeline = str(filtered.get("action") or filtered.get("shot_list") or "").strip()
-        if not raw_timeline:
-            raise RuntimeError("Extended Evolving AI response did not return ACTION/SHOT_LIST timeline text")
+    timing_source = "writer"
+    if evolving:
+        global_keys = ("scene", "light_and_image", "camera") if mode_name == "t2va" else (
+            "identity_continuity_locks", "boundary_frames", "reference_use", "light_and_image", "camera")
+        requested_globals = [key for key in global_keys if key in requested]
+        raw_timeline = str(filtered.get(timeline_key) or filtered.get("shot_list") or "").strip()
+        authored = ""
         try:
-            canonical_timeline = _validate_canonical_evolving_timeline(raw_timeline)
+            authored = _evolving_timeline_from_request(f"REQUEST: {brief}" if brief else direction_for_writer)
         except ValueError:
-            try:
-                canonical_timeline = _evolving_timeline_from_request(user_direction)
-            except ValueError:
-                canonical_timeline = ""
-            if not canonical_timeline:
+            pass
+        try:
+            canonical = _validate_canonical_evolving_timeline(raw_timeline)
+            if authored:
+                authored_beats = parse_evolving_timeline(authored, allow_open_end=True)
+                writer_beats = parse_evolving_timeline(canonical, allow_open_end=True)
+                if authored_beats[0]["start_frame"] == 0 and writer_beats[0]["start_frame"] > 0:
+                    canonical = authored.splitlines()[0] + "\n" + canonical
+        except ValueError:
+            if not authored:
                 raise
-        if "action" in requested:
-            filtered["action"] = canonical_timeline
-        if "shot_list" in requested:
-            filtered["shot_list"] = canonical_timeline
+            canonical, timing_source = authored, "authored"
+
+        def resolve_timed_cues(text):
+            if authored and acting_cues:
+                def cue_times(value):
+                    return {
+                        ref: beat["start_frame"]
+                        for beat in parse_evolving_timeline(value, allow_open_end=True, fps=1000)
+                        for ref in ACTING_REF.findall(beat["action"])
+                    }
+                if cue_times(text) != cue_times(authored):
+                    raise ValueError("The writer moved an acting cue to a different authored time.")
+            fields = {key: value for key, value in filtered.items() if key not in {timeline_key, "shot_list"}}
+            return restore_acting({**fields, timeline_key: text}, acting_cues, {timeline_key})
+
+        try:
+            filtered = resolve_timed_cues(canonical)
+        except ValueError:
+            if not authored or timing_source == "authored":
+                raise
+            filtered = resolve_timed_cues(authored)
+            timing_source = "authored"
+        if requested_globals:
+            for key in requested_globals:
+                if key in filtered:
+                    filtered[key] = "\n".join(line for line in filtered[key].splitlines()
+                                              if not EVOLVING_GLOBAL_TIMING.search(line)).strip()
+            scene_keys = requested_globals[:3 if mode_name == "fl2va" else 1]
+            scene_values = [filtered.get(key, "") for key in scene_keys]
+            if not any(value.casefold().rstrip(".") not in {"", "n/a", "none"} for value in scene_values):
+                raise ValueError("The writer omitted the opening scene from GLOBAL. Check the opening description in REQUEST and retry.")
+        if mode_name == "fl2va" and "shot_list" in requested:
+            filtered["shot_list"] = filtered[timeline_key]
+        if timeline_key not in requested:
+            filtered.pop(timeline_key, None)
+    elif acting_cues:
+        filtered = restore_acting(filtered, acting_cues, {acting_field})
     # An AI rewrite may paraphrase a Whisper transcript even when told not to.
     # Restore the exact H3 dialogue line supplied by the user after parsing.
     authored = "\n".join([str(request_text or ""), str(user_direction or ""), *(str(value or "") for value in sections.values())])
     dialogue_lines = _authored_h3_dialogue_lines(authored)
     if mode_name == "fl2va" and requested.isdisjoint({"action", "shot_list", "dialogue"}):
         # Global keyframe fields remain stable authority; utterances belong to locals.
+        dialogue_lines = []
+    if evolving and dialogue_lines:
+        if any(line not in filtered.get(timeline_key, "") for line in dialogue_lines):
+            raise ValueError("The writer omitted a supplied dialogue line from LOCAL. Put the exact line inside its timed phase in REQUEST and retry.")
         dialogue_lines = []
     if dialogue_lines:
         target = "audio_dialogue_map" if "audio_dialogue_map" in requested else next(
@@ -1697,6 +1836,8 @@ def rewrite_sections_with_ai(
         "system_prompt_characters": len(system),
         "transport_retry": transport_retry,
         "audio_handoff_authoring_rule": AUDIO_HANDOFF_AUTHORING_RULE,
+        "preserved_acting_cues": len(acting_cues),
+        "acting_timing_source": timing_source if acting_cues and evolving else "",
     }
 
 
@@ -1795,13 +1936,14 @@ def build_visual_story_plan_with_ai(provider: str, base_url: str, model: str, ap
                                     relationship: str, task_mode: str, images: Any,
                                     temperature: float = 0.3, timeout: float = 150.0):
     visuals = _normalise_ai_images(images)
-    relation = str(relationship or "").strip()
+    relation, acting_cues = prepare_acting(str(relationship or "").strip())
     if not relation:
         raise ValueError("Describe the relationship between the images")
     visual_map = "\n".join(f"Picture {item['slot']}: {item['name']} · role={item['role']}" for item in visuals)
     payload = _multimodal_json_chat(provider, base_url, model, api_key,
         VISUAL_STORY_SYSTEM_PROMPT + "\n" + _official_h3_tag_rules(_normalise_task_mode(task_mode)) + ("" if visuals else
-            "\nNo images supplied. Do not invent Picture references. Create one local shot per explicitly numbered prompt in the brief. Preserve those slot numbers and their individual instructions; do not collapse them into the global prompt. If no slots are numbered, choose a short consecutive shot sequence. Global defines shared identity, location and atmosphere; local prompts carry the chronological development."),
+            "\nNo images supplied. Do not invent Picture references. Create one local shot per explicitly numbered prompt in the brief. Preserve those slot numbers and their individual instructions; do not collapse them into the global prompt. If no slots are numbered, choose a short consecutive shot sequence. Global defines shared identity, location and atmosphere; local prompts carry the chronological development.")
+        + acting_instructions(acting_cues, "Put every cue only in its corresponding shot's local_prompt."),
         f"CURRENT IAMCCS MODE: {task_mode}\nVISUAL MAP:\n{visual_map}\n\nRELATIONSHIP / STORY INTENT:\n{relation}",
         visuals, temperature, timeout,
         response_schema=_visual_story_schema(), schema_name="iamccs_visual_story")
@@ -1830,6 +1972,15 @@ def build_visual_story_plan_with_ai(provider: str, base_url: str, model: str, ap
     global_direction = _positive_h3_text(payload.get("global_direction") or "")
     continuity_locks = _positive_h3_text(payload.get("continuity_locks") or "")
     global_prompt = _positive_h3_text_preserve_dialogue(payload.get("global_prompt") or "")
+    if acting_cues:
+        local_keys = {f"local_{shot['slot']}" for shot in shots}
+        fields = {"global_prompt": global_prompt, "global_direction": global_direction, "continuity_locks": continuity_locks}
+        for shot in shots:
+            fields[f"local_{shot['slot']}"] = shot["local_prompt"]
+            fields[f"transition_{shot['slot']}"] = shot["h3_transition_prompt"]
+        restored = restore_acting(fields, acting_cues, local_keys)
+        for shot in shots:
+            shot["local_prompt"] = render_acting(restored[f"local_{shot['slot']}"])
     if not global_prompt:
         shot_plan = "\n".join(
             f"[Shot {shot['slot']}] <Picture {shot['slot']}>: {shot['local_prompt']}"
@@ -1840,10 +1991,12 @@ def build_visual_story_plan_with_ai(provider: str, base_url: str, model: str, ap
             global_direction,
             "Reference and guide authority:\n" + "\n".join(
                 f"<Picture {item['slot']}> is the ordered visual guide for [Shot {item['slot']}]." for item in visuals
-            ),
-            "Integrated chronological action:\n" + shot_plan,
+            ) if visuals or not acting_cues else "",
+            "Integrated chronological action:\n" + shot_plan if not acting_cues else "",
             f"Continuity locks:\n{continuity_locks}" if continuity_locks else "",
         ) if part)
+    if acting_cues and not (payload.get("global_prompt") or global_direction or continuity_locks):
+        raise ValueError("The writer omitted the shared scene from GLOBAL. Describe it in REQUEST and retry.")
     # REQUEST → GLOBAL + LOCALS has a separate AI endpoint. Keep verbatim
     # Whisper dialogue here too, even when the model paraphrases its output.
     for line in _authored_h3_dialogue_lines(relation):
@@ -2255,13 +2408,15 @@ def _append_prompter_stage(
         "cine_report": report,
     })
     project = _safe_project(project_json)
+    native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else mode
     visuals = project.get("ai_visual_files") or []
     resources["iamccs_h3_swap_reference"] = (
-        dict(visuals[0]) if mode == "v2va_face_swap_lora" and visuals and isinstance(visuals[0], dict) else None
+        dict(visuals[0]) if native_mode == "v2va_face_swap_lora" and visuals and isinstance(visuals[0], dict) else None
     )
     resources["iamccs_h3_edit_video"] = dict(project["edit_video"]) if isinstance(project.get("edit_video"), dict) and project["edit_video"].get("path") else None
-    resources["iamccs_h3_edit_variant"] = str(project.get("swapchar_variant", "identity"))
-    resources["iamccs_h3_edit_environment"] = (dict(visuals[1]) if mode == "v2va_face_swap_lora" and project.get("swapchar_variant") == "environment" and len(visuals) > 1 else None)
+    resources["iamccs_h3_edit_variant"] = "environment" if mode == "graytracking_reference" and len(visuals) > 1 else str(project.get("swapchar_variant", "identity"))
+    resources["iamccs_h3_graytracking_reference_files"] = visuals[:4] if mode == "graytracking_reference" and native_mode == "ref2va" else []
+    resources["iamccs_h3_edit_environment"] = (dict(visuals[1]) if native_mode == "v2va_face_swap_lora" and (mode == "graytracking_reference" or project.get("swapchar_variant") == "environment") and len(visuals) > 1 else None)
     resources["iamccs_h3_omni_image_files"] = visuals[:9] if project.get("omni_preset") and mode == "ref2va" else []
     resources["iamccs_h3_omni_audio_files"] = project.get("omni_audio_files", [])[:3] if project.get("omni_preset") and mode == "ref2va" else []
     resources["iamccs_h3_omni_voice_bindings"] = [dict(row) for row in project.get("omni_voice_bindings", []) if isinstance(row, dict) and row.get("enabled", True)] if project.get("omni_preset") and mode == "ref2va" else []
@@ -2447,7 +2602,7 @@ class IAMCCS_Prompter:
                     },
                 ),
                 "task_mode": (
-                    ["t2va", "i2va", "fl2va", "ref2va", "v2va_object_swap", "v2va_face_swap_lora", "audio_driven", "reference_image", "ref2va_vfx_edit", "multi_shot_lipsync"],
+                    ["t2va", "i2va", "fl2va", "ref2va", "v2va_object_swap", "v2va_face_swap_lora", "audio_driven", "reference_image", "ref2va_vfx_edit", "multi_shot_lipsync", "graytracking_reference"],
                     {"default": "t2va"},
                 ),
                 "injection_target": (
@@ -2547,7 +2702,12 @@ class IAMCCS_Prompter:
         project["injection_target"] = str(injection_target)
         project["writing_mode"] = str(writing_mode)
         project["merge_policy"] = str(merge_policy)
-        generated_prompt, details = _compose_prompt(project, mode, str(writing_mode), str(assistant_draft or ""))
+        evolving = mode in {"fl2va", "t2va"} and project["extended_conditioning_policy"] == "evolving"
+        global_project = project
+        if mode == "t2va" and evolving:
+            global_project = {**project, "sections": {key: value for key, value in project["sections"].items()
+                if key not in {"shot_list", "acting", "dialogue", "production_sound"}}}
+        generated_prompt, details = _compose_prompt(global_project, mode, str(writing_mode), str(assistant_draft or ""))
         if mode == "fl2va" and project.get("extended_conditioning_policy") == "continuous":
             generated_prompt = _continuous_global_prompt(generated_prompt, details.get("local_prompt"))
         final_prompt = (
@@ -2558,17 +2718,20 @@ class IAMCCS_Prompter:
         local_prompt = str(details.get("local_prompt") or "").strip()
         if mode == "fl2va" and project.get("extended_conditioning_policy") == "continuous":
             local_prompt = ""
-        if mode == "fl2va" and project.get("extended_conditioning_policy") == "evolving":
-            local_prompt = str(project.get("evolving_timeline") or local_prompt).strip()
-        if mode == "fl2va" and project.get("final_local_prompt_override_enabled"):
+        if evolving:
+            local_prompt = str(project.get("evolving_timeline") or project["sections"].get("shot_list") or local_prompt).strip()
+        if (mode == "fl2va" or evolving) and project.get("final_local_prompt_override_enabled"):
             local_prompt = str(project.get("final_local_prompt_override") or "").strip()
-        if mode == "fl2va" and project.get("extended_conditioning_policy") == "evolving":
+        if evolving:
             final_prompt = _validate_evolving_global_prompt(final_prompt)
             if local_prompt:
                 local_prompt = _validate_canonical_evolving_timeline(local_prompt)
                 project["evolving_timeline"] = local_prompt
-                project["sections"]["action"] = local_prompt
+                if mode == "fl2va":
+                    project["sections"]["action"] = local_prompt
                 project["sections"]["shot_list"] = local_prompt
+        final_prompt = render_acting(final_prompt)
+        local_prompt = render_acting(local_prompt)
         if not final_prompt and not local_prompt and not transcribe_once:
             raise ValueError("IAMCCS_Prompter: compila almeno un box prima di accodare il workflow")
 
@@ -2589,14 +2752,15 @@ class IAMCCS_Prompter:
                 f"{H3_ABSOLUTE_CHAR_LIMIT}. Riduci i box di almeno {char_count - H3_ABSOLUTE_CHAR_LIMIT} caratteri."
             )
 
-        effective_primary_target = "global" if mode in {"fl2va", "reference_image"} else str(injection_target)
+        effective_primary_target = "global" if mode in {"fl2va", "reference_image", "graytracking_reference"} else str(injection_target)
+        native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else mode
         injection = {
             "schema": "iamccs.minimax_h3.prompt_injection",
             "schema_version": 2,
             "prompt": final_prompt,
             "target": effective_primary_target,
             "merge_policy": str(merge_policy),
-            "task_mode": mode,
+            "task_mode": native_mode,
             "project_name": str(project.get("project_name") or "Untitled Prompt"),
             "source": "iamccs_prompter",
             "extended_conditioning_policy": project["extended_conditioning_policy"],
@@ -2683,7 +2847,7 @@ class IAMCCS_Prompter:
             "audio_handoff_authoring_rule": AUDIO_HANDOFF_AUTHORING_RULE,
             "extended_conditioning": {
                 "policy": project["extended_conditioning_policy"],
-                "evolving_event_count": len(parse_evolving_timeline(project["evolving_timeline"], duration_seconds=86400.0))
+                "evolving_event_count": len(parse_evolving_timeline(project["evolving_timeline"], allow_open_end=True))
                 if project["extended_conditioning_policy"] == "evolving" else 0,
                 "required_shotboard_mode": "fl2va_extended_av",
             },
@@ -2840,6 +3004,7 @@ def _register_prompter_routes() -> None:
                     str(payload.get("vision_model", "")),
                     payload.get("request_text"),
                     payload.get("multitracks"),
+                    payload.get("graytracking_markers"),
                 )
                 return web.json_response({"ok": True, "sections": rewritten, "report": report})
             except Exception as exc:

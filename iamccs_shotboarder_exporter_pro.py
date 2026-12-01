@@ -1151,24 +1151,25 @@ class IAMCCS_EditaMasterFinish:
             "optional": dict(FIELDS),
         }
 
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("output_path",)
+    RETURN_TYPES = ("STRING", "VIDEO")
+    RETURN_NAMES = ("output_path", "video")
     FUNCTION = "finish"
     OUTPUT_NODE = True
     CATEGORY = "IAMCCS/Cine/Export"
 
     def finish(self, master_path, h3_final_relay_scale="2", **settings):
+        from comfy_api.latest import InputImpl
         from .iamccs_h3_final_finish import _count_frames, _stream_spec, finish_master
 
         source = Path(master_path)
         if source.suffix.lower() != ".mp4":
             raise ValueError("EDITA Master Finish expects an H.264 / AAC MP4 export.")
         output = finish_master(source, settings, relay_scale=int(h3_final_relay_scale))
-        width, height, fps, _ = _stream_spec(output)
+        width, height, fps = _stream_spec(output)
         preview = _output_preview_descriptor(output, fps, _count_frames(output), width, height)
         return {
             "ui": {"gifs": [preview], "iamccs_exporter_preview": [preview]},
-            "result": (str(output),),
+            "result": (str(output), InputImpl.VideoFromFile(str(output))),
         }
 
 

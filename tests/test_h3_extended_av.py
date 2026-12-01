@@ -123,10 +123,10 @@ class ExtendedAVSidecarTests(unittest.TestCase):
         self.latent = {"samples": (self.video, self.audio)}
 
     def test_sidecar_records_extend_style_lineage_and_delivered_geometry(self):
-        original_folder = EXT._sidecar_folder
+        original_path = EXT.sidecar_path
         try:
             with tempfile.TemporaryDirectory() as td:
-                EXT._sidecar_folder = lambda: Path(td)
+                EXT.sidecar_path = lambda render_id, index: Path(td) / f"{render_id}-{index}.safetensors"
                 EXT.save_sidecar(
                     "roundtrip", 0, self.latent, contract=self.contract,
                     delivered_frames=243, pinned_head_frames=0, padding_tail_frames=0,
@@ -151,13 +151,13 @@ class ExtendedAVSidecarTests(unittest.TestCase):
                 self.assertIn('"place":"before"', child["meta"]["pins"])
                 self.assertIn('"mode":"masked"', child["meta"]["pins"])
         finally:
-            EXT._sidecar_folder = original_folder
+            EXT.sidecar_path = original_path
 
     def test_hidden_boundary_runway_is_not_inherited_by_next_chunk(self):
-        original_folder = EXT._sidecar_folder
+        original_path = EXT.sidecar_path
         try:
             with tempfile.TemporaryDirectory() as td:
-                EXT._sidecar_folder = lambda: Path(td)
+                EXT.sidecar_path = lambda render_id, index: Path(td) / f"{render_id}-{index}.safetensors"
                 EXT.save_sidecar(
                     "runway", 0, self.latent, contract=self.contract,
                     delivered_frames=209, pinned_head_frames=0, padding_tail_frames=34,
@@ -173,7 +173,31 @@ class ExtendedAVSidecarTests(unittest.TestCase):
                 self.assertEqual(float(vtail[0, 0, 0, 0, 0]), 50.0)
                 self.assertEqual(float(atail[0, 0, 0, 0]), float(EXT.audio_total(170)))
         finally:
-            EXT._sidecar_folder = original_folder
+            EXT.sidecar_path = original_path
+
+    def test_evolving_pin_uses_aligned_history_and_preserves_authored_endpoint(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder, patch.object(
+            EXT, "sidecar_path", side_effect=lambda render_id, index: Path(folder) / f"{render_id}-{index}.safetensors"
+        ):
+            contract = {**self.contract, "align_evolving_pin": True}
+            EXT.save_sidecar("evolving", 0, self.latent, contract=contract, delivered_frames=72, padding_tail_frames=171)
+            parent = EXT.load_sidecar("evolving", 0)
+            start, preroll = EXT.parent_pin_geometry(72, 39, align_evolving=True)
+            self.assertEqual((start, preroll), (17, 16))
+            vtail, atail = EXT._tail_from_sidecar(parent, 39)
+            self.assertEqual(float(vtail[0, 0, 0, 0, 0]), 5.0)
+            self.assertEqual(float(atail[0, 0, 0, 0]), float(EXT.audio_total(17)))
+            self.assertEqual(EXT.frames_for_steps(vtail.shape[2]), 52)
+            self.assertEqual(float(atail[0, 0, 0, -1]), float(EXT.audio_total(72) - 1))
+            EXT.save_sidecar("evolving", 1, self.latent, contract=contract, delivered_frames=96,
+                             pinned_head_frames=39 + preroll, padding_tail_frames=92, parent_segment_index=0)
+            child = EXT.load_sidecar("evolving", 1)
+            self.assertEqual(int(child["meta"]["parent_join_frame"]), 72)
+            self.assertEqual(int(child["meta"]["editorial_endpoint_raw_frame"]), 151)
+            self.assertEqual(EXT.parent_pin_geometry(151, 39, align_evolving=True), (102, 10))
 
     def test_chained_tail_uses_delivered_to_raw_mapping_not_raw_tensor_tail(self):
         bundle = {
@@ -242,6 +266,23 @@ class ExtendedAVSidecarTests(unittest.TestCase):
             torch.testing.assert_close(video_only["samples"].tensors[1], target_audio, rtol=0, atol=0)
             self.assertTrue(torch.all(video_only["noise_mask"].tensors[1] == 1))
             self.assertEqual(video_details["audio_release_ticks"], 0)
+
+            evolving_parent = {**parent, "meta": {**parent["meta"], "delivered_frames": "72", "align_evolving_pin": "1"}}
+            phased, _, phased_details = EXT.apply_prefix(
+                target, conditioning, evolving_parent, contract={**self.contract, "align_evolving_pin": True},
+            )
+            self.assertEqual(phased_details["overlap_frames"], 39)
+            self.assertEqual(phased_details["trim_head_frames"], 55)
+            phased_video, phased_audio = phased["samples"].tensors
+            self.assertEqual(phased_details["pinned_video_frames"], 52)
+            phased_steps = phased_details["video_tokens"]
+            torch.testing.assert_close(phased_video[:, :, :phased_steps], self.video[:, :, 5:5 + phased_steps])
+            audio_start = EXT.audio_total(17)
+            audio_end = EXT.audio_total(72)
+            self.assertEqual(phased_details["audio_ticks"], audio_end - audio_start)
+            torch.testing.assert_close(phased_audio[..., :audio_end - audio_start], self.audio[..., audio_start:audio_end])
+            self.assertTrue(torch.all(phased["noise_mask"].tensors[0][:, :, :phased_steps] == 0))
+            self.assertTrue(torch.all(phased["noise_mask"].tensors[0][:, :, phased_steps:] == 1))
         finally:
             EXT.core_masks_available = old_masks
             if previous_comfy is None:

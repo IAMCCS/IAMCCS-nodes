@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IAMCCS PostCorrect · Timeline</title><style>body{margin:0;background:#0c1116;padding:20px}main{max-width:1400px;margin:auto}#editor{height:calc(100vh -86px);min-height:520px}.intro{font:13px/1.5 "Segoe UI",sans-serif;color:#b7c5cf;margin:0 0 15px}a{color:#d9bd85}</style><main><p class="intro">Standalone editor for IAMCCS_PostCorrect. The same controls are embedded in the ComfyUI node. Timeline edits are saved in this browser. Apply renders the corrected master directly without starting the ComfyUI queue. <a href="h3-prompter-emotions-post-20261123.html">Emotions post</a></p><div id="editor"></div></main><script type="module">
+import { mountPostCorrect, neutral } from './iamccs_postcorrect_editor.js?v=grading4';
+const key='iamccs-postcorrect-v1';
+let state=JSON.parse(localStorage.getItem(key)||'null')||{video_path:new URL(location.href).searchParams.get('video')||'',enabled:false,interpolation:'bezier',keyframes:JSON.stringify({version:1,keyframes:[{time:0,...neutral}]})};
+mountPostCorrect(document.getElementById('editor'),()=>state,value=>{state={...state,...value};localStorage.setItem(key,JSON.stringify(state));});
+</script></html>

@@ -1974,13 +1974,15 @@ class IAMCCS_MiniMaxH3AtomicConditioningBackend:
         extended_mode = str(shotplan.get("task_mode", "") or "").strip().lower() == "fl2va_extended_av"
         extended_requested = bool(extended_mode and extended_cfg.get("enabled", False))
         extended_active = bool(extended_requested and int(segment_index) > 0)
-        extended_context_frames = int(extended_cfg.get("overlap_frames", 0) or 0) if extended_active else 0
-        if extended_requested and int(segment_index) > 0:
-            planned_prefix = max(0, int(chunk.get("extended_av_context_prefix_frames", 0) or 0))
-            if planned_prefix != extended_context_frames:
+        extended_context_frames = 0
+        if extended_active:
+            pinned_overlap = int(extended_cfg.get("overlap_frames", 0) or 0)
+            preroll = int(chunk.get("extended_av_phase_preroll_frames", 0) or 0)
+            extended_context_frames = max(0, int(chunk.get("extended_av_context_prefix_frames", 0) or 0))
+            if extended_context_frames != pinned_overlap + preroll or (preroll and not extended_cfg.get("align_evolving_pin")):
                 raise ValueError(
                     "FL2VA Extended AV planner/runtime overlap mismatch: "
-                    f"planner={planned_prefix}f runtime={extended_context_frames}f"
+                    f"prefix={extended_context_frames}f pin={pinned_overlap}f pre-roll={preroll}f"
                 )
             if str(chunk.get("extended_av_role", "") or "") != "extend":
                 raise ValueError("FL2VA Extended AV continuation chunk lost its masked-extend role contract.")
@@ -2803,6 +2805,8 @@ class IAMCCS_MiniMaxH3AtomicConditioningBackend:
             latent, positive, extended_details = _extended_av.apply_prefix(
                 latent, positive, previous_extended, contract=extended_cfg
             )
+            if int(extended_details["trim_head_frames"]) != int(motion_state["trim_frames"]):
+                raise ValueError("Extended AV parent phase does not match the planned delivery trim. Restart this take from its first segment.")
             motion_state["extended_av_details"] = extended_details
             LOG.info(
                 "FL2VA Extended AV masked BEFORE pin applied | chunk=%d/%d | overlap=%df | "

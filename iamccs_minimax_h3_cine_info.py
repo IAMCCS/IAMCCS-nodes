@@ -478,6 +478,18 @@ class IAMCCS_CineInfoH3:
 
         shotplan = _h3_plan(cine_linx)
         selected_audio_mode = _normalise_audio_mode(shotplan.get("audio_mode"))
+        graytracking_pictures = cine_linx.get("resources", {}).get("iamccs_h3_graytracking_reference_files", [])
+        if shotplan.get("task_mode") == "ref2va" and graytracking_pictures:
+            from .iamccs_h3_reference_image import _decode_visual, _load_visual_path
+            pictures = [reference_image_1, reference_image_2, reference_image_3, reference_image_4]
+            for index, item in enumerate(graytracking_pictures[:4]):
+                picture = _decode_visual(item)
+                if picture is None:
+                    picture = _load_visual_path(item)
+                if picture is None:
+                    raise ValueError(f"GrayTracking Picture {index + 1} is unavailable; replace or remove it in Prompter.")
+                pictures[index] = picture
+            reference_image_1, reference_image_2, reference_image_3, reference_image_4 = pictures
         if shotplan.get("task_mode") == "v2va_face_swap_lora":
             resources = cine_linx.get("resources", {})
             environment = resources.get("iamccs_h3_edit_environment")

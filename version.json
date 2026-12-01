@@ -1,6 +1,6 @@
 {
   "name": "iamccs-nodes",
-  "version": "1.5.8",
+  "version": "1.5.9",
   "author": "Carmine Cristallo Scalzi (IAMCCS)",
-  "description": "IAMCCS nodes for ComfyUI with MiniMax H3 utilities, Shotboard multigen roll, Master Audio EDL export, Shotboard Editor, AudioBoard, WAN/LTX pipelines, LoRA tools and Frame Designer."
+  "description": "IAMCCS nodes for ComfyUI with GrayTracker, H3 Prompter, MiniMax H3 utilities, Shotboard multigen roll, Master Audio EDL export, Shotboard Editor, AudioBoard, WAN/LTX pipelines, LoRA tools and Frame Designer."
 }

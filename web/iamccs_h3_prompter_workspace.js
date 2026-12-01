@@ -60,17 +60,12 @@ export function createPrompterWorkspace({ root, layout, left, center, right, mod
         return { details, body };
     };
     const modes = group("All mode presets", "gold");
-    const modePicker = make("select", "iamccs-pr-modepicker");
-    modePicker.setAttribute("aria-label", "Prompter mode");
-    const modeButtons = [...modeBar.querySelectorAll("button")];
-    modeButtons.forEach((button, index) => modePicker.add(new Option(button.textContent, String(index))));
-    modePicker.onchange = () => modeButtons[Number(modePicker.value)].click();
     modes.body.appendChild(modeBar);
     const referenceGroup = group("Reference images", "blue", true);
     referenceGroup.body.classList.add("iamccs-pr-references");
     references.forEach(element => referenceGroup.body.appendChild(element));
     const oldChildren = [...left.children];
-    left.replaceChildren(modePicker, modes.details, referenceGroup.details);
+    left.replaceChildren(modes.details, referenceGroup.details);
     let current = null;
     oldChildren.forEach(element => {
         if ([audioPanel, aiPanel, injectBtn, injectStatus].includes(element)) return;
@@ -94,7 +89,7 @@ export function createPrompterWorkspace({ root, layout, left, center, right, mod
     layout.appendChild(workarea);
     let selected = "direction";
     const buttons = new Map();
-    for (const [key, title] of [["direction", "Direction"], ["structure", "H3 fields"], ["shots", "Shots"], ["voices", "Voices / transcript"], ["review", "Final / checks"]]) {
+    for (const [key, title] of [["direction", "Direction"], ["structure", "H3 fields"], ["shots", "Shots"], ["voices", "Voices / transcript"], ["review", "Generation review"]]) {
         const button = make("button", "iamccs-pr-btn iamccs-pr-worktab", title);
         button.type = "button";
         button.dataset.view = key;
@@ -106,7 +101,6 @@ export function createPrompterWorkspace({ root, layout, left, center, right, mod
         const hasShots = Boolean(center.querySelector('[data-workspace="shots"]'));
         buttons.get("shots").disabled = !hasShots;
         if (selected === "shots" && !hasShots) selected = "direction";
-        modePicker.value = String(Math.max(0, modeButtons.findIndex(button => button.classList.contains("active"))));
         for (const [key, button] of buttons) {
             button.classList.toggle("active", key === selected);
             button.setAttribute("aria-pressed", String(key === selected));

@@ -93,6 +93,35 @@ def _settings(**overrides):
 
 
 class CinePostEfxV2Tests(unittest.TestCase):
+    def test_prints_keep_grain_neutral_and_grade_without_grain(self):
+        image = _image()
+        node = MODULE.IAMCCS_CinePostEfxV2()
+        outputs = []
+        for stock in MODULE.BW_PRINTS:
+            base = _settings(film_print=stock, chroma_amount=.5, red_response=1.5)
+            clean = node.apply(image, **base)[0]
+            grained = node.apply(image, **dict(base, strength=.36))[0]
+            for result in [clean, grained]:
+                torch.testing.assert_close(result[..., 0], result[..., 1])
+                torch.testing.assert_close(result[..., 1], result[..., 2])
+            self.assertGreater((clean - grained).abs().mean().item(), .002)
+            outputs.append(clean)
+        for left, right in zip(outputs, outputs[1:]):
+            self.assertGreater((left - right).abs().mean().item(), .015)
+
+    def test_last_print_applies_signal_before_grain(self):
+        image = _image()
+        node = MODULE.IAMCCS_CinePostEfxV2()
+        values = _settings(engine="analog_tape", strength=.36, luma_trail=.9)
+        signal = MODULE._apply_cine_post_effects(image[0], values, 0, torch.Generator().manual_seed(1))
+        def render(input_frames, **settings):
+            params = dict(values, **settings)
+            return node.apply(input_frames, **dict(params, settings_json=json.dumps(params)))[0]
+        combined = render(image, film_print="color_print")
+        separate = render(signal.unsqueeze(0), luma_trail=0, film_print="color_print")
+        torch.testing.assert_close(combined, separate)
+        self.assertFalse(torch.equal(combined, render(image, film_print="original_pipeline")))
+
     def test_each_analogue_effect_changes_the_frame(self):
         image = _image()[0]
         for effect in MODULE.ANALOG_FIELDS:

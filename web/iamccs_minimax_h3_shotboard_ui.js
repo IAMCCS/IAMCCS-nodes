@@ -9455,7 +9455,7 @@ function renderShotboardV3(node) {
         }
         const icLoraSettings = isShotboardV4 ? activeIcLoraSettings() : { name: "None", strength: 1, role: "motion_reference", imageAttentionStrength: 1 };
         const durationFrames = getTotalFrames();
-        const extendedAvMode = String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase() === "fl2va_extended_av";
+        const extendedAvMode = ["fl2va_extended_av", "t2va_continuous"].includes(String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase());
         const extendedSourceSlots = (timeline.segments || []).filter((seg) => !seg?.placeholder && isTimelineImageSegment(seg));
         if (extendedAvMode && extendedSourceSlots.length === 1) {
             // Preserve the source guide's authored slot bounds. Native H3
@@ -10248,7 +10248,7 @@ function renderShotboardV3(node) {
             transitions: visual.slice(0, orderedPaths.length).map(seg => String(seg.transition || "")),
         };
     };
-    node._iamccsMiniMaxSetConditioningSchedule = ({ policy = "continuous", beats = [], globalContext = "", sourceText = "" } = {}) => {
+    node._iamccsMiniMaxSetConditioningSchedule = ({ policy = "continuous", beats = [], globalContext = "", sourceText = "", requestedDurationSeconds = 0 } = {}) => {
         const requestedPolicy = String(policy || "default").toLowerCase();
         const selectedPolicy = ["default", "continuous", "evolving"].includes(requestedPolicy) ? requestedPolicy : "default";
         if (selectedPolicy === "default") {
@@ -10261,16 +10261,24 @@ function renderShotboardV3(node) {
             return {policy:"default",eventCount:0,durationSeconds:Number(timeline.duration_seconds || 0),fps:Number(timeline.frame_rate || timeline.fps || 24)};
         }
         const boardMode = String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase();
-        if (boardMode !== "fl2va_extended_av") throw new Error("Select FL2VA EXTENDED AV in the Shotboard before injecting Continuous or Evolving conditioning.");
+        if (!["fl2va_extended_av", "t2va_continuous"].includes(boardMode))
+            throw new Error("Select Long Take Continuous · Image or T2VA Continuous in H3 Settings PRO.");
         const fps = Math.max(1, Number(timeline.frame_rate || timeline.fps || 24));
-        const duration = Math.max(0.01, Number(timeline.duration_seconds || node.widgets?.find(w => w.name === "duration_seconds")?.value || 0));
+        const currentDuration = Math.max(0.01, Number(timeline.duration_seconds || node.widgets?.find(w => w.name === "duration_seconds")?.value || 0));
+        const requested = Number(requestedDurationSeconds);
+        const duration = selectedPolicy === "evolving" && Number.isFinite(requested)
+            ? Math.max(currentDuration, requested, durationFloorSeconds()) : currentDuration;
         const normalized = (Array.isArray(beats) ? beats : []).map((beat, index) => {
-            const start = Math.max(0, Number(beat.start_seconds ?? beat.start ?? 0));
-            const end = Math.min(duration, Number(beat.end_seconds ?? beat.end ?? duration));
-            if (!(end > start)) throw new Error(`Evolving event ${index + 1} has an invalid time range.`);
-            return {id:`beat_${index + 1}`,start_frame:Math.round(start*fps),end_frame:Math.round(end*fps),action:String(beat.action || "").trim(),source_line:Number(beat.source_line || index + 1)};
+            const start = Number(beat.start_seconds ?? beat.start ?? 0);
+            const end = Number(beat.end_seconds ?? beat.end ?? duration);
+            const startFrame = Math.round(start * fps), endFrame = Math.round(end * fps);
+            if (!(start >= 0 && end <= duration && endFrame > startFrame))
+                throw new Error(`Evolving event ${index + 1} has an invalid time range at ${fps} fps.`);
+            return {id:`beat_${index + 1}`,start_frame:startFrame,end_frame:endFrame,action:String(beat.action || "").trim(),source_line:Number(beat.source_line || index + 1)};
         });
         if (selectedPolicy === "evolving" && !normalized.length) throw new Error("Evolving needs at least one timed action.");
+        const durationExtended = duration > currentDuration;
+        if (durationExtended) setDurationSeconds(duration, "prompter_evolving_inject");
         timeline.pan_h3_conditioning_v1 = {
             schema:"iamccs.h3.evolving.v1", policy:selectedPolicy,
             global_context:String(globalContext || "").trim(), beats:selectedPolicy === "evolving" ? normalized : [],
@@ -10303,7 +10311,7 @@ function renderShotboardV3(node) {
         node.properties.iamccs_pan_h3_conditioning_v1 = JSON.parse(JSON.stringify(timeline.pan_h3_conditioning_v1));
         writeTimeline({force:true,skipDomSync:true});
         draw();
-        return {policy:selectedPolicy,eventCount:normalized.length,durationSeconds:duration,fps};
+        return {policy:selectedPolicy,eventCount:normalized.length,durationSeconds:duration,durationExtended,fps};
     };
 
     const applyExternalTimelineData = (payload = {}) => {
@@ -11383,6 +11391,7 @@ function renderShotboardV3(node) {
     };
     promptArea.onchange = promptArea.oninput;
     promptArea.onblur = promptArea.oninput;
+    protectControlDrag(promptArea);
     promptHeader.append(promptLabel);
     promptWrap.append(promptHeader, promptArea);
     head.classList.add("iamccs-h3-solo-keep");
@@ -13956,6 +13965,13 @@ function renderShotboardV3(node) {
         updatePlayUI();
     }
 
+    const pausePlaybackForTextEdit = (event) => {
+        // Playback rebuilds the timeline, including its prompt textareas.
+        if (isPlaying && event.target?.closest?.("textarea:not([readonly])")) stopPlayback();
+    };
+    root.addEventListener("pointerdown", pausePlaybackForTextEdit, true);
+    root.addEventListener("focusin", pausePlaybackForTextEdit);
+
     const cloneSegments = (items) => JSON.parse(JSON.stringify(items || []));
     const activeVisualSegments = () => previewSegments || timeline.segments || [];
     const activeMotionSegments = () => previewMotionSegments || timeline.motionSegments || [];
@@ -15095,7 +15111,7 @@ function renderShotboardV3(node) {
             menu.appendChild(btn);
         };
         const currentMode = String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase();
-        if (currentMode === "fl2va_extended_av") {
+        if (["fl2va_extended_av", "t2va_continuous"].includes(currentMode)) {
             addChoice("Extended Prompt", "Add a timed action prompt inside the same Extended take", () => {
                 const total = Math.max(1, getTotalFrames());
                 const requested = Number(event?._iamccsTimelineFrame);
@@ -15626,7 +15642,7 @@ function renderShotboardV3(node) {
         const topRightSafe = isAudio ? innerRight : 42;
         const selected = selectedId === seg.id;
         const extendedPromptLaneActive = !isAudio
-            && String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase() === "fl2va_extended_av"
+            && ["fl2va_extended_av", "t2va_continuous"].includes(String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase())
             && Array.isArray(timeline.extended_prompt_blocks)
             && timeline.extended_prompt_blocks.length > 0;
         const isAudioSnapVisualTarget = Boolean(
@@ -16583,7 +16599,7 @@ function renderShotboardV3(node) {
 
     function drawExtendedPromptBlocks() {
         const mode = String(node.widgets?.find(w => w.name === "task_mode")?.value || timeline.task_mode || "").toLowerCase();
-        if (mode !== "fl2va_extended_av") return;
+        if (!["fl2va_extended_av", "t2va_continuous"].includes(mode)) return;
         const total = Math.max(1, getTotalFrames());
         const fps = getFps();
         const blocks = Array.isArray(timeline.extended_prompt_blocks) ? timeline.extended_prompt_blocks : [];
@@ -16612,8 +16628,17 @@ function renderShotboardV3(node) {
             prompt.value = String(item.prompt ?? item.action ?? "");
             prompt.placeholder = "Action active only in this interval";
             prompt.style.cssText = `width:100%;height:100%;box-sizing:border-box;padding:6px;border:1px solid rgba(87,214,204,.65);border-radius:5px;background:#F5FFFE;color:#10191B;font:${promptFontSize(10)}/1.2 monospace;font-weight:750;resize:none;outline:none;`;
-            prompt.onpointerdown = (event) => event.stopPropagation();
-            prompt.oninput = () => { item.prompt=prompt.value; item.action=prompt.value; syncExtendedPromptScheduleFromBlocks(); writeTimeline({force:true,skipDomSync:true}); };
+            protectControlDrag(prompt);
+            prompt.oninput = () => {
+                const current = timeline.extended_prompt_blocks?.find((entry) =>
+                    entry === item || (item.id && entry?.id === item.id)
+                );
+                if (!current) return;
+                current.prompt = prompt.value;
+                current.action = prompt.value;
+                syncExtendedPromptScheduleFromBlocks();
+                writeTimeline({ force: true, skipDomSync: true });
+            };
             const remove = document.createElement("button");
             remove.type="button"; remove.textContent="×"; remove.title="Remove Extended prompt";
             remove.style.cssText="position:absolute;right:4px;top:2px;width:18px;height:16px;border:0;background:transparent;color:#BFFFF9;font:900 15px/1 monospace;cursor:pointer;";
@@ -18074,7 +18099,30 @@ function renderShotboardV3(node) {
         });
     }
 
+    const isLocalPromptEditor = (element) => element?.tagName === "TEXTAREA"
+        && !element.readOnly && !element.disabled
+        && (imageTrack.contains(element) || actionTrack.contains(element) || boxList.contains(element));
+    let pendingPromptDraw = null;
+    let promptDrawFrame = 0;
+    root.addEventListener("focusout", (event) => {
+        if (!isLocalPromptEditor(event.target) || pendingPromptDraw === null || promptDrawFrame) return;
+        promptDrawFrame = requestAnimationFrame(() => {
+            promptDrawFrame = 0;
+            if (root.isConnected && pendingPromptDraw !== null && !isLocalPromptEditor(document.activeElement)) {
+                draw({ persist: pendingPromptDraw });
+            }
+        });
+    });
+
     function draw(options = {}) {
+        // Keep the same editor mounted, including its selection and IME state.
+        // Input handlers still publish the text while this view refresh waits.
+        const persist = pendingPromptDraw === true || options.persist !== false;
+        if (isLocalPromptEditor(document.activeElement)) {
+            pendingPromptDraw = persist;
+            return;
+        }
+        pendingPromptDraw = null;
         root.classList.toggle("iamccs-h3-shotboard-solo", solo);
         soloBtn.setAttribute("aria-pressed", String(solo));
         if (solo) {
@@ -18084,7 +18132,7 @@ function renderShotboardV3(node) {
             return;
         }
         if (Number(node.size?.[0]) !== currentNodeWidth()) resizeShotboardForView();
-        if (!dragState && options.persist !== false) writeTimeline();
+        if (!dragState && persist) writeTimeline();
         drawFrameRuler();
         drawRuler();
         updatePlayUI();
@@ -18784,6 +18832,7 @@ function renderShotboardV3(node) {
     };
     addTrackBtn.onclick = () => { timeline.audioTrackCount = Math.max(1, Number(timeline.audioTrackCount || 1)) + 1; draw(); };
     timelineBox.ondblclick = (event) => {
+        if (event.target?.closest?.("textarea,input,select,button,[contenteditable='true']")) return;
         const rect = timelineBox.getBoundingClientRect();
         const frame = Math.round(((event.clientX - rect.left) / Math.max(1, rect.width)) * getTotalFrames());
         const y = event.clientY - rect.top;
@@ -19438,6 +19487,7 @@ function renderShotboardV3(node) {
     const originalOnRemoved = node.onRemoved;
     node.onRemoved = function () {
         timelineResizeObserver.disconnect();
+        if (promptDrawFrame) cancelAnimationFrame(promptDrawFrame);
         return originalOnRemoved?.apply(this, arguments);
     };
     node._iamccsCineShotboardV3Widget = widget;

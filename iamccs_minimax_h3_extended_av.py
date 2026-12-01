@@ -394,8 +394,9 @@ def _streams(latent: Any, label: str) -> tuple[torch.Tensor, torch.Tensor]:
     return video, audio
 
 
-def _video_mask_values(overlap_frames: int, contract: dict[str, Any], *, device, dtype) -> torch.Tensor:
-    steps = video_tokens_for_frames(overlap_frames)
+def _video_mask_values(overlap_frames: int, contract: dict[str, Any], *, device, dtype, steps: int | None = None) -> torch.Tensor:
+    if steps is None:
+        steps = video_tokens_for_frames(overlap_frames)
     deep = float(contract.get("video_hold", 0.0))
     edge = float(contract.get("video_edge", deep))
     ramp_frames = max(0, int(contract.get("video_ramp_frames", 0)))
@@ -403,7 +404,7 @@ def _video_mask_values(overlap_frames: int, contract: dict[str, Any], *, device,
         return torch.full((steps,), deep, dtype=dtype, device=device)
 
     starts = _pixel_starts(steps)
-    ends = starts[1:] + [int(overlap_frames)]
+    ends = starts[1:] + [frames_for_steps(steps)]
     # Extend/before-pin: join is at the END of the pinned prefix.
     distances = [int(overlap_frames) - int(end) for end in ends]
     values = [
@@ -439,6 +440,17 @@ def _identity(render_id: str, segment_index: int, video: torch.Tensor, audio: to
         "audio_mean": round(float(audio.detach().float().mean().cpu()), 7),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def parent_pin_geometry(endpoint: int, overlap: int, *, align_evolving: bool = False) -> tuple[int, int]:
+    """Return the phase-0 parent slice and the hidden pre-roll before delivery."""
+    nominal_start = int(endpoint) - int(overlap)
+    if nominal_start < 0:
+        raise ValueError(f"Extended AV needs {overlap} frames of history before the next segment; only {endpoint} are available.")
+    preroll = nominal_start % H3_FRAME_STEP
+    if preroll and not align_evolving:
+        raise ValueError(f"Extended AV parent tail starts at RAW frame {nominal_start}, off the 17-frame latent phase.")
+    return nominal_start - preroll, preroll
 
 
 def save_sidecar(
@@ -498,14 +510,11 @@ def save_sidecar(
         parent_id = str(pmeta.get("self_id", "") or "")
         p_head = int(pmeta.get("pinned_head_frames", 0) or 0)
         p_delivered = int(pmeta.get("delivered_frames", 0) or 0)
-        if p_delivered < overlap:
+        align_evolving = pmeta.get("align_evolving_pin") == "1"
+        if p_delivered < overlap and not align_evolving:
             raise ValueError("Extended AV parent delivered range is shorter than the requested pin window.")
-        source_start = p_head + p_delivered - overlap
-        if source_start % H3_FRAME_STEP != 0:
-            raise ValueError(
-                f"Extended AV parent tail starts at RAW frame {source_start}, off the 17-frame latent phase."
-            )
-        parent_join = source_start + handover_frames(overlap, contract)
+        source_start, preroll = parent_pin_geometry(p_head + p_delivered, overlap, align_evolving=align_evolving)
+        parent_join = source_start + handover_frames(overlap, contract) + preroll
 
     pin_recipe = []
     if parent_id:
@@ -540,6 +549,7 @@ def save_sidecar(
         "editorial_endpoint_raw_frame": str(int(pinned_head + delivered)),
         "delivered_frames": str(int(delivered)),
         "overlap_frames": str(int(overlap)),
+        "align_evolving_pin": "1" if contract.get("align_evolving_pin") else "0",
         "pins": json.dumps(pin_recipe, ensure_ascii=False, separators=(",", ":")),
         "pin_mode": "masked",
         "mask_profile": str(contract.get("mask_profile", "exact")),
@@ -589,29 +599,30 @@ def _tail_from_sidecar(bundle: dict[str, Any], overlap_frames: int) -> tuple[tor
         raise ValueError("Extended AV tail request is off the shared AV masked-window grid.")
     pinned_head = int(meta.get("pinned_head_frames", 0) or 0)
     delivered = int(meta.get("delivered_frames", meta.get("visible_frames", 0)) or 0)
-    if delivered < overlap:
+    align_evolving = meta.get("align_evolving_pin") == "1"
+    if delivered < overlap and not align_evolving:
         raise ValueError("Extended AV delivered parent is shorter than the requested masked window.")
-    raw_start = pinned_head + delivered - overlap
-    raw_end = raw_start + overlap
-    if raw_start % H3_FRAME_STEP != 0:
-        raise ValueError(
-            f"Extended AV delivered-tail RAW start {raw_start}f is off phase-0; refusing an unsound latent slice."
-        )
+    raw_end = pinned_head + delivered
+    raw_start, preroll = parent_pin_geometry(raw_end, overlap, align_evolving=align_evolving)
+    covered = overlap + preroll
     start_step = (raw_start // H3_FRAME_STEP) * 5
-    tail_steps = video_tokens_for_frames(overlap)
+    # Keep every full temporal cell before the editorial endpoint. The
+    # straddling cell belongs to the new sample, never to the hidden runway.
+    cycles, remainder = divmod(covered, H3_FRAME_STEP)
+    cycle_steps = len(FRAME_PATTERN)
+    tail_steps = cycles * cycle_steps + sum(
+        end <= remainder for end in _pixel_starts(cycle_steps)[1:]
+    )
     end_step = start_step + tail_steps
     if end_step > int(video.shape[2]):
         raise ValueError("Extended AV video sidecar does not contain the delivered tail slice.")
     video_tail = video[:, :, start_step:end_step].contiguous()
 
-    a_lo = audio_total(raw_start)
     a_hi = audio_total(raw_end)
-    expected = int(round(overlap * AUDIO_LATENT_FPS / float(H3_FPS)))
-    if a_hi - a_lo != expected:
-        raise ValueError(
-            f"Extended AV audio slice {a_lo}:{a_hi} does not cover the {expected} ticks required by {overlap} frames."
-        )
-    if a_hi > int(audio.shape[-1]):
+    # Cumulative tick rounding can differ by one tick after rephasing.
+    # Align the last source tick to the child's actual delivery boundary.
+    a_lo = a_hi - audio_total(covered)
+    if a_lo < 0 or a_hi > int(audio.shape[-1]):
         raise ValueError("Extended AV audio sidecar does not contain the delivered tail slice.")
     audio_tail = audio[..., a_lo:a_hi].contiguous()
     return video_tail, audio_tail
@@ -663,6 +674,11 @@ def apply_prefix(
 
     target_video, target_audio = _streams(target_latent, "target_latent")
     overlap = int(contract.get("overlap_frames", 39))
+    previous_meta = previous["meta"]
+    endpoint = int(previous_meta.get("pinned_head_frames", 0) or 0) + int(
+        previous_meta.get("delivered_frames", previous_meta.get("visible_frames", 0)) or 0)
+    _, preroll = parent_pin_geometry(endpoint, overlap, align_evolving=previous_meta.get("align_evolving_pin") == "1")
+    context_frames = overlap + preroll
     source_video, source_audio = _tail_from_sidecar(previous, overlap)
     video_steps = int(source_video.shape[2])
     audio_ticks = int(source_audio.shape[-1])
@@ -684,7 +700,7 @@ def apply_prefix(
 
     # Match upstream shapes exactly; do not rely on spatial broadcasting.
     video_mask = torch.ones((1, 1) + tuple(video.shape[2:]), dtype=torch.float32, device=video.device)
-    profile = _video_mask_values(overlap, contract, device=video.device, dtype=video_mask.dtype)
+    profile = _video_mask_values(context_frames, contract, device=video.device, dtype=video_mask.dtype, steps=video_steps)
     video_mask[:, :, :video_steps] = profile.view(1, 1, video_steps, 1, 1)
 
     audio_mask = torch.ones((1, 1) + tuple(audio.shape[2:]), dtype=torch.float32, device=audio.device)
@@ -706,7 +722,7 @@ def apply_prefix(
     result = dict(target_latent)
     result["samples"] = NestedTensor((video, audio))
     result["noise_mask"] = NestedTensor((video_mask, audio_mask))
-    trim_head = handover_frames(overlap, contract)
+    trim_head = handover_frames(overlap, contract) + preroll
     result["iamccs_extended_av"] = {
         "schema": EXTENDED_AV_SCHEMA,
         "role": "extend",
@@ -721,6 +737,8 @@ def apply_prefix(
     held = int((profile == 0).sum().item())
     return result, conditioning, {
         "overlap_frames": overlap,
+        "context_frames": context_frames,
+        "pinned_video_frames": frames_for_steps(video_steps),
         "video_tokens": video_steps,
         "audio_ticks": audio_ticks,
         "video_mask_min": float(profile.min().item()),
@@ -777,6 +795,7 @@ def latent_seam_report(
         "latent_seam_ratio": seam_ratio,
         "overlap_frames": int(overlap_frames),
         "video_tokens": n_video,
+        "pinned_video_frames": frames_for_steps(n_video),
         "audio_ticks": n_audio,
         "verdict": "seamless" if seam_ratio < 1.45 else ("soft_bump" if seam_ratio < 1.9 else "hard_cut"),
     }

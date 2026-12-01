@@ -24,7 +24,7 @@ FIELDS = {
     "h3_final_dlss_skin": ("FLOAT", {"default": 2.0, "min": -1.0, "max": 2.0, "step": .01, "display_name": "DLSS5 Skin Structure"}),
     "h3_final_dlss_skin_mask": ("BOOLEAN", {"default": True, "display_name": "DLSS5 Automatic Skin Mask"}),
     "h3_final_reca_enabled": ("BOOLEAN", {"default": False, "display_name": "ReCaVSR"}),
-    "h3_final_reca_scale": (["1.5", "2", "4"], {"default": "2", "display_name": "ReCaVSR Scale"}),
+    "h3_final_reca_scale": (["1.5", "2", "2.5", "4"], {"default": "2", "display_name": "ReCaVSR Scale"}),
     "h3_final_reca_color_fix": (["none", "adain", "wavelet"], {"default": "none", "display_name": "ReCaVSR Colour Match"}),
     "h3_final_reca_kv_offload": ("BOOLEAN", {"default": False, "display_name": "ReCaVSR Attention Cache in RAM"}),
     "h3_vsr_per_segment": ("BOOLEAN", {"default": False, "display_name": "VSR as Second Pass per Segment"}),

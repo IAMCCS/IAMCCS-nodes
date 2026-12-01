@@ -6,6 +6,7 @@ import { beginAiBusy, createModeHelper } from "./iamccs_h3_authoring_helpers.js"
 import { H3_REFERENCE_DEMOS } from "./iamccs_h3_reference_demos.js";
 import { createPrompterWorkspace } from "./iamccs_h3_prompter_workspace.js";
 import { createPrompterInspector } from "./iamccs_h3_prompter_inspector.js";
+import { H3_EMOTION_PRESETS } from "./iamccs_h3_emotion_presets.js";
 
 const NODE_TYPE = "IAMCCS_Prompter";
 
@@ -43,6 +44,17 @@ const isEditMode = mode => ["v2va_face_swap_lora","ref2va_vfx_edit"].includes(mo
 const swapcharSignature = (project, files) => JSON.stringify([project.request||"",project.swapchar_variant||"identity",project.edit_video||null,project.edit_backend_video||null,project.edit_backend_images||[],project.edit_video_source||"auto",files.slice(0,2).map(f=>[f.path||"",f.file?.size||f.size||0,f.file?.lastModified||f.last_modified||0])]);
 
 const MODE_META = {
+    graytracking_reference: {
+        label: "GrayTracking Reference", subtitle: "SAM gray guide · optional moving markers · REF2VA / CharSwap",
+        sections: [
+            ["subject_definitions", "subject_definitions", "Bind only supplied pictures to appearance and the target environment; Video 1 owns the timed performance and camera."],
+            ["summary", "summary", "The requested continuous shot, with the actual subjects, setting and duration from REQUEST."],
+            ["retention_analysis", "retention_analysis", "Preserve identity from pictures, exact performance and framing from Video 1; interpret only the enabled guide cues."],
+            ["detailed_description", "detailed_description", "Transfer source poses, expression, articulation, timing, scale and camera. Rebuild the target environment throughout, with ground contact when visible."],
+            ["overall_soundscape", "overall_soundscape", "Follow the user's sound policy; retain original source audio and supplied words when requested."],
+            ["non_diegetic_music", "non_diegetic_music", "Only the music requested by the user."],
+        ],
+    },
     ref2va_vfx_edit: {label:"VFX Edit",subtitle:"Ref2VA · aligned source-video AddGuide · visual effects",
         sections:[["vfx_prompt","VFX EDIT PROMPT","One concise English edit sentence beginning with vfx_edit:; preserve unrelated source elements."]]},
     v2va_face_swap_lora: {
@@ -452,6 +464,8 @@ function safeProject(raw) {
             size: Number(item?.size || 0), last_modified: Number(item?.last_modified || 0),
         })).filter((item) => item.name && item.path) : [],
         omni_preset: parsed.omni_preset === true,
+        graytracking_engine: parsed.graytracking_engine === "charswap" ? "charswap" : "ref2va",
+        graytracking_markers: parsed.graytracking_markers !== false,
         omni_audio_files: Array.isArray(parsed.omni_audio_files) ? parsed.omni_audio_files.slice(0,3) : [],
         omni_voice_bindings: Array.isArray(parsed.omni_voice_bindings) ? parsed.omni_voice_bindings.map(row => ({...row})) : [],
         swapchar_variant: parsed.task_mode === "ref2va_vfx_edit" ? "vfx" : (parsed.swapchar_variant === "environment" ? "environment" : "identity"),
@@ -612,7 +626,7 @@ function canonicalizeEvolvingAction(value) {
 }
 
 function canonicalizeEvolvingTimeline(value) {
-    const number = "(?:\\d+(?::\\d+(?:[.,]\\d+)?)?|\\d+(?:[.,]\\d+)?)";
+    const number = "(?:\\d+(?::\\d+)?(?:[.,]\\d+)?)";
     const unit = "(?:sec(?:ond(?:s|i)?)?|s)";
     const rangeText = `${number}\\s*${unit}?\\s*(?:-|–|—|to|a|fino\\s+a)\\s*${number}\\s*${unit}\\s*:`;
     const pointText = `(?:at|a|from|da|dal\\s+secondo)\\s+${number}\\s*${unit}\\s*:`;
@@ -632,10 +646,9 @@ function canonicalizeEvolvingTimeline(value) {
     }).join("\n");
 }
 
-function validateCanonicalEvolvingTimeline(value, durationSeconds) {
+function validateCanonicalEvolvingTimeline(value, durationSeconds = null) {
     const text = canonicalizeEvolvingTimeline(value);
-    const duration = Math.max(Number(durationSeconds || 0), 0.01);
-    const beats = parseEvolvingTimeline(text, duration);
+    const beats = parseEvolvingTimeline(text, durationSeconds);
     if (!beats.length) throw new Error("Evolving needs at least one timed phase.");
     for (const beat of beats) {
         const action = String(beat.action || "");
@@ -656,7 +669,7 @@ function validateCanonicalEvolvingTimeline(value, durationSeconds) {
 
 function validateEvolvingGlobalPrompt(value) {
     const text = String(value || "");
-    if (/(?:^|\n)\s*(?:(?:at|from)\s+)?\d+(?::\d+(?:[.,]\d+)?)?\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*(?:-|–|—|to|a|:)|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)/i.test(text)) {
+    if (/(?:^|\n)\s*(?:(?:at|from)\s+)?\d+(?::\d+)?(?:[.,]\d+)?\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*(?:-|–|—|to\b|a\b|:)|\b(?:at|from|after|before|until|during)\s+\d+(?:[.,]\d+)?\s*(?:seconds?|secs?)\b|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)/i.test(text)) {
         throw new Error("FINAL GLOBAL contains timed/action syntax. Move actions and events to FINAL LOCAL / TIMELINE.");
     }
     const withoutMusic = text.replace(/non_diegetic_music:\s*[\s\S]*$/i, "");
@@ -665,9 +678,9 @@ function validateEvolvingGlobalPrompt(value) {
     }
 }
 
-function parseEvolvingTimeline(text, durationSeconds) {
-    const duration = Math.max(0.01, Number(durationSeconds || 0));
-    const number = "(?:\\d+(?::\\d+(?:[.,]\\d+)?)?|\\d+(?:[.,]\\d+)?)";
+function parseEvolvingTimeline(text, durationSeconds = null) {
+    const duration = Number(durationSeconds) > 0 ? Number(durationSeconds) : null;
+    const number = "(?:\\d+(?::\\d+)?(?:[.,]\\d+)?)";
     const range = new RegExp(`^\\s*(?:(?:from|da)\\s+)?(${number})\\s*(?:sec(?:ond(?:s|i)?)?|s)?\\s*(?:-|–|—|to|a|fino\\s+a)\\s*(${number})\\s*(?:sec(?:ond(?:s|i)?)?|s)?\\s*[:;,\\-]?\\s*(.+)$`, "i");
     const point = new RegExp(`^\\s*(?:(?:at|a|from|da|dal\\s+secondo)\\s+)?(${number})\\s*(?:sec(?:ond(?:s|i)?)?|s)\\s*[:;,\\-]?\\s*(.+)$`, "i");
     const seconds = (value) => {
@@ -675,21 +688,43 @@ function parseEvolvingTimeline(text, durationSeconds) {
         if (!token.includes(":")) return Number(token);
         const parts = token.split(":"); return Number(parts[0]) * 60 + Number(parts[1]);
     };
-    const events = String(text || "").split(/\r?\n/).map((raw, index) => ({line:raw.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim(),source_line:index+1})).filter(item => item.line).map(item => {
+    const events = String(text || "").split(/\r?\n/).map((raw, index) => ({line:raw.replace(/^\s*(?:[-*•]\s*|\d+[.)]\s+)/, "").trim(),source_line:index+1})).filter(item => item.line).map(item => {
         const match = item.line.match(range) || item.line.match(point);
         if (!match) throw new Error(`Evolving line ${item.source_line} needs seconds: use “0-5 seconds: action” or “At 5 seconds action”.`);
         const ranged = match.length === 4;
-        return {start_seconds:seconds(match[1]),end_seconds:ranged?seconds(match[2]):null,action:String(match[ranged?3:2] || "").replace(/^[ .:\-]+|[ .:\-]+$/g,""),source_line:item.source_line};
+        const action = String(match[ranged?3:2] || "").replace(/^[ :\-]+|[ :\-]+$/g, "");
+        return {start_seconds:seconds(match[1]),end_seconds:ranged?seconds(match[2]):null,
+            action:/<Subject\s+[1-9][0-9]*>\s*:/i.test(action) ? action : action.replace(/^\.+|\.+$/g, ""),
+            source_line:item.source_line};
     }).sort((a,b) => a.start_seconds-b.start_seconds || a.source_line-b.source_line);
     return events.map((event,index) => {
-        const end = Math.min(duration, event.end_seconds ?? events[index+1]?.start_seconds ?? duration);
-        if (!(event.start_seconds >= 0 && event.start_seconds < duration && end > event.start_seconds && event.action)) throw new Error(`Evolving line ${event.source_line} is outside the ${duration}s Shotboard duration or has no action.`);
+        const nextStart = events[index+1]?.start_seconds ?? duration;
+        const label = `Evolving line ${event.source_line}`;
+        if (!event.action) throw new Error(`${label} has no action.`);
+        if (duration !== null && event.start_seconds >= duration)
+            throw new Error(`${label} starts at ${event.start_seconds}s. The Shotboard ends at ${duration}s. Set a take duration after ${event.start_seconds}s in H3 Settings PRO or Shotboard before injecting.`);
+        const end = event.end_seconds ?? nextStart;
+        if (duration !== null && end !== null && end > duration)
+            throw new Error(`${label} ends at ${end}s. The Shotboard ends at ${duration}s. Set the take duration to at least ${end}s in H3 Settings PRO or Shotboard before injecting.`);
+        if (end !== null && end <= event.start_seconds) throw new Error(`${label} has no positive duration (${event.start_seconds}–${end}s).`);
+        if (end !== null && nextStart !== null && end > nextStart)
+            throw new Error(`${label} ends at ${end}s and overlaps the next Local at ${nextStart}s.`);
         return {...event,end_seconds:end};
     });
 }
 
+function evolvingInjectionDuration(beats, boardDuration, fps = 24) {
+    const last = beats.at(-1);
+    if (!last) return boardDuration;
+    if (last.end_seconds !== null) return Math.max(boardDuration, last.end_seconds);
+    if (Math.round(boardDuration * fps) > Math.round(last.start_seconds * fps)) return boardDuration;
+    const previous = beats.at(-2);
+    const tail = previous ? previous.end_seconds - previous.start_seconds : boardDuration;
+    return Math.max(boardDuration, last.start_seconds + Math.max(1 / fps, tail));
+}
+
 function extractExplicitEvolvingSeconds(value) {
-    const number = "(?:\\d+(?::\\d+(?:[.,]\\d+)?)?|\\d+(?:[.,]\\d+)?)";
+    const number = "(?:\\d+(?::\\d+)?(?:[.,]\\d+)?)";
     const token = new RegExp(`(?:from\\s+)?(${number})(?:\\s*(?:-|–|—|to|a|fino\\s+a)\\s*(${number}))?\\s*(?:sec(?:ond(?:s|i)?)?|s)\\b`, "gi");
     const seconds = (raw) => {
         const text = String(raw || "").replace(",", ".");
@@ -718,27 +753,36 @@ function validateEvolvingTimelineAgainstRequest(request, timed) {
     const maxSupplied = Math.max(...uniqueSupplied);
     const inventedInterior = uniqueGenerated.filter((value) => value > 0.001 && value < maxSupplied - 0.001 && !has(supplied, value));
     if (inventedInterior.length) throw new Error(`AI invented Evolving timestamp(s) not present in REQUEST: ${inventedInterior.join(", ")}s. Nothing was injected.`);
-    const firstMarker = supplied.reduce((best, item) => item.index < best.index ? item : best, supplied[0]);
-    const prefix = String(request || "").slice(0, firstMarker.index).trim();
-    if (prefix && firstMarker.value > 0) {
-        const horizon = Math.max(maxSupplied + 1, ...uniqueGenerated.map((value) => value + 1));
-        const beats = parseEvolvingTimeline(timed, horizon);
-        const first = beats[0];
-        if (!first || Math.abs(first.start_seconds) > 0.01 || Math.abs(first.end_seconds - firstMarker.value) > 0.01) {
-            throw new Error(`Untimed opening action must remain 0-${firstMarker.value}s before the first user timestamp. Nothing was injected.`);
-        }
-    }
+}
+
+const actingBlockPattern = /(?:<Subject\s+([1-9][0-9]*)>\s+got the following emotion:\s*)?<emo\b([^>]*)>([\s\S]*?)<\/emo\s*>/gi;
+
+function renderActing(value) {
+    return String(value || "").replace(actingBlockPattern, (_block, subject, options, body) => {
+        const id = subject || options.match(/\bsubject="([1-9][0-9]*)"/i)?.[1];
+        return id ? `<Subject ${id}>: ${body.trim()}` : body.trim();
+    });
+}
+
+function normalizeActingTags(value) {
+    return String(value || "").replace(actingBlockPattern, (block, subject) => {
+        if (subject) return block;
+        const old = renderActing(block).match(/^<Subject\s+([1-9][0-9]*)>\s*:\s*([\s\S]+)$/i);
+        return old ? `<Subject ${old[1]}> got the following emotion: <emo>${old[2]}</emo>` : block;
+    });
 }
 
 function positiveH3Text(value) {
-    return String(value || "")
+    const acting = [];
+    return String(value || "").replace(actingBlockPattern, (block) => `__IAMCCS_HELD_ACTING_${acting.push(block) - 1}__`)
         .split(/\r?\n/)
         .map((line) => line.split(/;\s*/).filter((part) => !/^\s*(?:no\b|do\s+not\b|don't\b|never\b|without\b|avoid\b)/i.test(part)).join("; ").trim())
         .filter(Boolean)
         .join("\n")
         .replace(/(?:^|[.!?]\s+)(?:No\b|Do\s+not\b|Never\b|Without\b|Avoid\b)[^.!?]*(?=[.!?]|$)/gi, " ")
         .replace(/\s{2,}/g, " ")
-        .trim();
+        .trim()
+        .replace(/__IAMCCS_HELD_ACTING_(\d+)__/g, (token, index) => acting[index] ?? token);
 }
 
 function uniquePromptParts(values) {
@@ -757,8 +801,8 @@ function uniquePromptParts(values) {
 
 function sanitizeEvolvingGlobalSections(sections) {
     const out = { ...(sections || {}) };
-    const timed = /(?:^|\n)\s*(?:(?:from|at)\s+)?\d+(?::\d+(?:[.,]\d+)?)?\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*(?:-|–|—|to|a|:)|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)/i;
-    for (const key of ["boundary_frames", "reference_use", "identity_continuity_locks", "light_and_image", "camera"]) {
+    const timed = /(?:^|\n)\s*(?:(?:from|at)\s+)?\d+(?::\d+)?(?:[.,]\d+)?\s*(?:sec(?:ond(?:s|i)?)?|s)?\s*(?:-|–|—|to\b|a\b|:)|\b(?:at|from|after|before|until|during)\s+\d+(?:[.,]\d+)?\s*(?:seconds?|secs?)\b|\[(?:ONSET|RESOLVED|THEN|SUSTAIN)/i;
+    for (const key of ["scene", "boundary_frames", "reference_use", "identity_continuity_locks", "light_and_image", "camera"]) {
         out[key] = String(out[key] || "").split(/\r?\n/).filter((line) => !timed.test(line)).join("\n").trim();
     }
     return out;
@@ -813,23 +857,40 @@ function composeContinuousGlobalPrompt(project) {
 }
 
 
+function isLongTake(project) {
+    return ["fl2va", "t2va"].includes(project.task_mode) && ["continuous", "evolving"].includes(project.extended_conditioning_policy);
+}
+
+function requestTargetKeys(project) {
+    if (isLongTake(project) && project.extended_conditioning_policy === "evolving") {
+        return project.task_mode === "t2va" ? ["scene", "light_and_image", "camera", "shot_list", "non_diegetic_music"]
+            : ["boundary_frames", "reference_use", "identity_continuity_locks", "light_and_image", "camera", "action", "shot_list", "non_diegetic_music"];
+    }
+    return MODE_META[project.task_mode].sections.map(([key]) => key);
+}
+
 function generatedGlobalPrompt(project) {
+    if (project.task_mode === "t2va" && isLongTake(project) && project.extended_conditioning_policy === "evolving") {
+        const { shot_list, acting, dialogue, production_sound, ...scene } = project.sections || {};
+        return composePrompt({ ...project, sections: scene });
+    }
     if (canonicalMode(project?.task_mode) !== "fl2va") return composePrompt(project);
     return project?.extended_conditioning_policy === "continuous"
         ? composeContinuousGlobalPrompt(project) : composeFl2vaGlobalPrompt(project);
 }
 
 function generatedLocalPrompt(project) {
+    if (isLongTake(project) && project.extended_conditioning_policy === "evolving") return composeFl2vaLocalPrompt(project);
     if (canonicalMode(project?.task_mode) !== "fl2va" || project?.extended_conditioning_policy === "continuous") return "";
     return composeFl2vaLocalPrompt(project);
 }
 
 function effectiveGlobalPrompt(project) {
-    return project?.final_prompt_override_enabled ? String(project.final_prompt_override || "") : generatedGlobalPrompt(project);
+    return renderActing(project?.final_prompt_override_enabled ? project.final_prompt_override : generatedGlobalPrompt(project));
 }
 
 function effectiveLocalPrompt(project) {
-    return project?.final_local_prompt_override_enabled ? String(project.final_local_prompt_override || "") : generatedLocalPrompt(project);
+    return renderActing(project?.final_local_prompt_override_enabled ? project.final_local_prompt_override : generatedLocalPrompt(project));
 }
 
 function omniVoicePrompt(project) {
@@ -847,7 +908,7 @@ function composePrompt(project) {
     if (mode === "ref2va_vfx_edit") return value("vfx_prompt");
     const join = (keys) => keys.map(value).filter(Boolean).join("\n");
     const joinBasePositive = (keys) => uniquePromptParts(keys.map((key) => key === "dialogue" ? value(key) : positiveH3Text(value(key)))).join("\n");
-    if (mode === "ref2va" || mode === "reference_image") {
+    if (["ref2va", "reference_image", "graytracking_reference"].includes(mode)) {
         return MODE_META[mode].sections.map(([key, label]) => {
             let body = value(key) || "N/A";
             if (project.omni_preset && key === "detailed_description") body += omniVoicePrompt(project);
@@ -1032,6 +1093,7 @@ function mountPrompter(node) {
 
     if (project.task_mode === "ref2va_vfx_edit") project.sections.vfx_prompt ||= VFX_EDIT_PROMPT;
     let workspace = null;
+    let quickStartOpen = false;
     const root = el("div", "iamccs-pr-root");
     root.innerHTML = `
         <style>
@@ -1087,17 +1149,7 @@ function mountPrompter(node) {
     fileInput.hidden = true;
     fileInput.tabIndex = -1;
     fileInput.setAttribute("aria-hidden", "true");
-    const conditioningMode = el("select", "iamccs-pr-example-select");
-    conditioningMode.setAttribute("aria-label", "Prompter conditioning mode");
-    conditioningMode.title = "DEFAULT uses the normal Prompter. CONTINUOUS keeps one action only in GLOBAL. EVOLVING uses authored timed phases.";
-    conditioningMode.append(
-        new Option("DEFAULT", "default"),
-        new Option("CONTINUOUS", "continuous"),
-        new Option("EVOLVING", "evolving"),
-    );
-    // Production projects begin from authored content. Stock examples are not
-    // mounted, so no example can become prompt truth by an accidental click.
-    actions.append(conditioningMode, restoreBtn, loadBtn, saveBtn, fileInput);
+    actions.append(restoreBtn, loadBtn, saveBtn, fileInput);
     top.appendChild(actions);
 
     const modeBar = el("div", "iamccs-pr-modes");
@@ -1108,12 +1160,45 @@ function mountPrompter(node) {
         modeButtons.set(key, item);
         modeBar.appendChild(item);
     });
+    for (const [key, label] of [
+        ["fl2va:continuous", "I2V · Continuous"], ["fl2va:evolving", "I2V · Evolving"],
+        ["t2va:continuous", "T2V · Continuous"], ["t2va:evolving", "T2V · Evolving"],
+    ]) {
+        const item = button(label, "iamccs-pr-mode");
+        modeButtons.set(key, item);
+        modeBar.appendChild(item);
+    }
     const omniButton = button("FASTH3 OMNI", "iamccs-pr-mode");
     modeBar.appendChild(omniButton);
     const multitracksButton = button("MULTITRACKS", "iamccs-pr-mode");
     modeBar.appendChild(multitracksButton);
     const modeNote = el("div", "iamccs-pr-mode-note");
     modeBar.appendChild(modeNote);
+    const currentModeKey = () => project.omni_preset ? "omni" : project.multitracks_preset ? "multitracks"
+        : isLongTake(project) ? project.task_mode + ":" + project.extended_conditioning_policy : project.task_mode;
+    const presetButtons = new Map([...modeButtons, ["omni", omniButton], ["multitracks", multitracksButton]]);
+    const generationModeName = (key) => ({
+        "fl2va:continuous":"Long Take Continuous · Image", "fl2va:evolving":"Long Take Continuous · Image",
+        "t2va:continuous":"T2VA Continuous", "t2va:evolving":"T2VA Continuous",
+        fl2va_extended_av:"Long Take Continuous · Image", t2va_continuous:"T2VA Continuous",
+        fl2va_stable:"FLF · Keyframe-to-Keyframe", fl2va_continuous:"FL2VA · Keyframe Chain + Native AV",
+        fl2va:"FLF / FL2VA Keyframe Chain", i2va:"I2VA · Opening Image", t2va:"T2VA · Text",
+        ref2va:"REF2VA · References", omni:"REF2VA · References", reference_image:"Image Generator · References", graytracking_reference:"REF2VA / Subject Swap · SAM motion guide",
+        v2va_face_swap_lora:"Subject Swap · LoRA", ref2va_vfx_edit:"REF2VA · VFX Edit",
+        multi_shot_lipsync:"Long Multi-Shot · FL2VA",
+    })[key];
+    const makeModePicker = () => {
+        const select = el("select", "iamccs-pr-example-select");
+        select.setAttribute("aria-label", "H3 translation mode");
+        for (const [key, item] of presetButtons) select.add(new Option(item.textContent, key));
+        select.value = currentModeKey();
+        select.title = "H3 Settings PRO: " + (generationModeName(select.value) || "Choose the matching generation route");
+        select.onchange = () => presetButtons.get(select.value)?.click();
+        return select;
+    };
+    const headerMode = makeModePicker();
+    headerMode.style.maxWidth = "none";
+    actions.prepend(headerMode);
 
     const layout = el("div", "iamccs-pr-layout");
     const left = el("aside", "iamccs-pr-left");
@@ -1338,6 +1423,7 @@ function mountPrompter(node) {
     const center = el("main", "iamccs-pr-center");
     let activePromptArea = null;
     let activePromptKey = null;
+    const actingSelection = {subject: "1", emotion: "Fear", strength: "1"};
     const tagDeck = el("section", "iamccs-pr-tagdeck");
     tagDeck.dataset.workspace = "tags";
     const tagHead = el("div", "iamccs-pr-taghead");
@@ -1486,37 +1572,85 @@ function mountPrompter(node) {
     ]);
     const right = el("aside", "iamccs-pr-right");
     const promptPanel = el("div");
-    promptPanel.style.cssText = "height:100%;min-height:0;display:flex;flex-direction:column";
+    promptPanel.style.cssText = "height:100%;min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto";
+    const promptScroll = el("div", "iamccs-pr-review-scroll");
+    promptScroll.style.cssText = "min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;scrollbar-gutter:stable";
+    promptPanel.append(promptScroll);
     const finalKicker = el("div", "iamccs-pr-kicker", "Final prompt · editable queue truth");
-    promptPanel.appendChild(finalKicker);
+    promptScroll.appendChild(finalKicker);
     const assistantBanner = el("div", "iamccs-pr-assist", "AI Rewrite is active. Write a rough idea in any field, choose an engine, then rewrite. Review and edit the final prompt before injection. The editable final text is authoritative.");
-    promptPanel.appendChild(assistantBanner);
+    promptScroll.appendChild(assistantBanner);
     const status = el("div", "iamccs-pr-status");
     const charPill = el("div", "iamccs-pr-pill");
     const completePill = el("div", "iamccs-pr-pill");
     const manualPill = el("div", "iamccs-pr-pill");
     status.append(charPill, completePill, manualPill);
-    promptPanel.appendChild(status);
+    promptScroll.appendChild(status);
+    const reviewActions = el("div", "iamccs-pr-footer");
+    const acceptBtn = button("Accept");
+    const discardBtn = button("Discard", "danger");
+    reviewActions.append(acceptBtn, discardBtn);
+    const promptActions = el("div", "iamccs-pr-review-actions");
+    promptActions.style.cssText = "padding-top:6px;border-top:1px solid #526469;background:#172124";
+    promptActions.appendChild(reviewActions);
+    const review = () => node.properties.iamccs_prompter_pending_review;
+    const beginReview = () => { if (!review()) node.properties.iamccs_prompter_pending_review = JSON.stringify(project); };
+    const showReviewState = () => {
+        reviewActions.hidden = !review();
+        reviewActions.style.display = review() ? "flex" : "none";
+        injectBtn.disabled = Boolean(review());
+        if (review()) {
+            injectStatus.className = "iamccs-pr-inject-status";
+            injectStatus.textContent = "Accept or discard the translation before injecting.";
+        }
+    };
+    const finishReview = (accepted) => {
+        const previous = review();
+        if (!previous) return;
+        delete node.properties.iamccs_prompter_pending_review;
+        if (!accepted) {
+            project = safeProject(previous);
+            restoreAIVisualFiles();
+            renderControls();
+            renderSections();
+        }
+        renderPreview();
+        commit();
+        injectStatus.className = "iamccs-pr-inject-status ok";
+        injectStatus.textContent = accepted ? "Translation accepted. Ready to inject." : "Translation discarded. Original prompts restored.";
+    };
+    acceptBtn.onclick = () => finishReview(true);
+    discardBtn.onclick = () => finishReview(false);
     const preview = el("textarea", "iamccs-pr-preview");
     preview.spellcheck = false;
+    preview.style.cssText = "flex:none;height:210px;min-height:150px";
     preview.title = "Editable final GLOBAL prompt. Any manual edit becomes the exact global text injected into Shotboard.";
-    promptPanel.appendChild(preview);
+    promptScroll.appendChild(preview);
     const localFinalWrap = el("div");
-    localFinalWrap.style.cssText = "display:none;min-height:0;flex:1 1 42%;margin-top:8px;flex-direction:column";
+    localFinalWrap.style.cssText = "display:none;flex:none;flex-direction:column;gap:8px";
     const localFinalKicker = el("div", "iamccs-pr-kicker", "Final local / timeline · editable");
     localFinalKicker.style.marginTop = "0";
     const localPreview = el("textarea", "iamccs-pr-preview");
     localPreview.spellcheck = false;
-    localPreview.style.cssText = "flex:1 1 auto;min-height:110px";
+    localPreview.style.cssText = "display:block;width:100%;height:240px;min-height:180px;margin-top:8px;resize:vertical";
+    localPreview.setAttribute("aria-label", "Timeline source");
     localPreview.title = "Editable FL2VA LOCAL prompt. For Extended Evolving this is the exact timed schedule parsed into Shotboard blocks.";
-    localFinalWrap.append(localFinalKicker, localPreview);
-    promptPanel.appendChild(localFinalWrap);
+    const finalLocalCards = el("div");
+    finalLocalCards.style.cssText = "display:grid;gap:10px";
+    const timelineEditor = el("details", "iamccs-pr-timeline-editor");
+    timelineEditor.style.cssText = "flex:none;width:100%;padding:10px;border:1px solid #526469;border-radius:4px";
+    const timelineSummary = el("summary", "", "Edit timeline source");
+    timelineSummary.style.cssText = "color:#efd18e;cursor:pointer";
+    timelineEditor.append(timelineSummary, localPreview);
+    localFinalWrap.append(localFinalKicker, finalLocalCards, timelineEditor);
+    promptScroll.appendChild(localFinalWrap);
     const footer = el("div", "iamccs-pr-footer");
     const copyBtn = button("Copy Final");
     const resetFinalBtn = button("Use Generated");
     const clearBtn = button("Clear Mode", "danger");
     footer.append(copyBtn, resetFinalBtn, clearBtn);
-    promptPanel.appendChild(footer);
+    promptActions.appendChild(footer);
+    promptPanel.appendChild(promptActions);
     const inspectorHost = el("div");
     inspectorHost.style.cssText = "height:100%;min-height:0";
     inspectorHost.appendChild(promptPanel);
@@ -1717,6 +1851,7 @@ function mountPrompter(node) {
                 })[value]; role.appendChild(option);
             });
             role.value = project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition")
+                : project.task_mode === "graytracking_reference" ? String(roles[slot] || (index === 0 ? "identity" : index === 1 ? "composition" : "reference"))
                 : String(roles[slot] || ((project.omni_preset || project.task_mode === "reference_image") ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference"));
             role.disabled = project.task_mode === "v2va_face_swap_lora";
             role.onchange = () => { visualRolesForTarget()[slot] = role.value; commit(); };
@@ -1753,7 +1888,7 @@ function mountPrompter(node) {
         return Promise.all(files.map(async (item, index) => ({
             slot: index + 1,
             name: item.file.name,
-            role: project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition") : project.task_mode === "reference_image" ? "reference" : String(roles[String(index + 1)] || (project.omni_preset ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference")),
+            role: project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition") : project.task_mode === "graytracking_reference" ? String(roles[String(index + 1)] || (index === 0 ? "identity" : index === 1 ? "composition" : "reference")) : project.task_mode === "reference_image" ? "reference" : String(roles[String(index + 1)] || (project.omni_preset ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference")),
             mime_type: item.file.type || "image/png",
             data: await ensureImageData(item),
             path: item.path || "",
@@ -1864,6 +1999,15 @@ function mountPrompter(node) {
         if (!aiVisualFiles.length) { aiStatus.className = "iamccs-pr-ai-status error"; aiStatus.textContent = "Add at least one image first."; return; }
         if (!visualRelationship.value.trim()) { visualRelationship.focus(); aiStatus.className = "iamccs-pr-ai-status error"; aiStatus.textContent = "Describe how the action must unfold across the ordered pictures."; return; }
         if (!aiModel.value.trim()) { aiModel.focus(); aiStatus.className = "iamccs-pr-ai-status error"; aiStatus.textContent = "Select an AI vision model first."; return; }
+        if (node._iamccsPromptAiBusy) return;
+        if (isLongTake(project)) {
+            aiStatus.textContent = "Use REQUEST for a long take. Describe the opening scene and, for Evolving, give each change a time.";
+            return;
+        }
+        const originalProject = project;
+        const originalMode = currentModeKey();
+        const originalRelationship = visualRelationship.value;
+        node._iamccsPromptAiBusy = true;
         try {
             buildVisualStoryBtn.disabled = true; persistAI();
             aiStatus.className = "iamccs-pr-ai-status"; aiStatus.textContent = "Reading images and building H3 global/local motion prompts…";
@@ -1876,6 +2020,10 @@ function mountPrompter(node) {
             const payload = await response.json();
             if (!response.ok || !payload?.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
             const plan = payload.plan || {};
+            if (project !== originalProject || currentModeKey() !== originalMode || visualRelationship.value !== originalRelationship)
+                throw Error("Story direction or mode changed while the writer was working. Run the request again.");
+            beginReview();
+            snapshotProject("visual story rewrite");
             project.visual_story_plan = { ...plan, image_paths: aiVisualFiles.map((item) => item.path).filter(Boolean) };
             const globalKey = ({
                 ref2va: "detailed_description",
@@ -1900,16 +2048,70 @@ function mountPrompter(node) {
             }));
             aiApiKey.value = ""; commit(); renderSections(); renderPreview();
             aiStatus.className = "iamccs-pr-ai-status ok";
-            aiStatus.textContent = `H3 global prompt + ${project.local_prompts.length} ordered local shot(s) built · recommended mode ${String(plan.recommended_mode || "auto").toUpperCase()}. Review, then INJECT → SHOTBOARD.`;
+            inspector.select("prompt");
+            workspace?.showReview();
+            aiStatus.textContent = `H3 global prompt + ${project.local_prompts.length} ordered local shot(s) · recommended mode ${String(plan.recommended_mode || "auto").toUpperCase()}.`;
         } catch (error) {
             aiStatus.className = "iamccs-pr-ai-status error"; aiStatus.textContent = error?.message || "Visual story planning failed";
-        } finally { buildVisualStoryBtn.disabled = false; }
+        } finally { buildVisualStoryBtn.disabled = false; node._iamccsPromptAiBusy = false; aiApiKey.value = ""; }
     };
 
+    const shotboardDuration = () => {
+        const board = shotboardsForPrompter(node)[0];
+        try {
+            const timeline = JSON.parse(String(widget(board, "timeline_data")?.value || "{}"));
+            return Number(timeline.duration_seconds || widget(board, "duration_seconds")?.value || 0);
+        } catch { return 0; }
+    };
+    const renderFinalLocals = () => {
+        finalLocalCards.replaceChildren();
+        const evolving = isLongTake(project) && project.extended_conditioning_policy === "evolving";
+        if (isLongTake(project) && !evolving) return;
+        const rows = [];
+        if (evolving && localPreview.value.trim()) {
+            const duration = shotboardDuration();
+            try {
+                const beats = parseEvolvingTimeline(localPreview.value);
+                const target = duration > 0 ? evolvingInjectionDuration(beats, duration) : null;
+                if (target > duration) {
+                    finalLocalCards.append(el("div", "iamccs-pr-inject-status",
+                        `INJECT extends Shotboard and H3 Settings PRO from ${duration}s to ${target}s.`));
+                }
+                beats.forEach((beat, index) => {
+                    const end = beat.end_seconds ?? target;
+                    rows.push([`Local ${index + 1} · ${beat.start_seconds}s–${end === null ? "end" : end + "s"}`, beat.action, null]);
+                });
+            } catch (error) {
+                finalLocalCards.append(el("div", "iamccs-pr-inject-status error", error.message));
+            }
+        } else if (!evolving) {
+            [...(project.local_prompts || [])].sort((a,b) => Number(a.slot)-Number(b.slot))
+                .filter(row => row.enabled !== false && row.prompt?.trim())
+                .forEach(row => rows.push([`Local ${row.slot}`, row.prompt, row]));
+        }
+        timelineEditor.hidden = !evolving && (project.task_mode !== "fl2va" || rows.length > 0);
+        if (!evolving || !rows.length) timelineEditor.open = true;
+        else if (!timelineEditor.dataset.hasTimedRows) timelineEditor.open = false;
+        timelineEditor.dataset.hasTimedRows = evolving && rows.length ? "yes" : "";
+        localFinalKicker.textContent = evolving ? "Timed local prompts" : "Local prompts";
+        for (const [label, prompt, row] of rows) {
+            const card = el("label", "iamccs-pr-section");
+            card.style.cssText = "display:grid;gap:6px;padding:10px;margin:0";
+            card.append(el("strong", "", label));
+            const field = el("textarea", "iamccs-pr-preview");
+            field.value = prompt;
+            field.style.cssText = "height:125px;min-height:85px;width:100%;resize:vertical";
+            field.readOnly = !row;
+            if (row) field.oninput = () => { row.prompt = field.value; refreshFinalStatus(); commit(); };
+            card.append(field);
+            finalLocalCards.append(card);
+        }
+    };
     const refreshFinalStatus = () => {
         const globalPrompt = String(preview.value || "");
-        const localPrompt = canonicalMode(project.task_mode) === "fl2va" && project.extended_conditioning_policy !== "continuous" ? String(localPreview.value || "") : "";
-        const total = globalPrompt.length + localPrompt.length;
+        const localPrompt = String(localPreview.value || "");
+        const total = globalPrompt.length + (localPrompt || (isLongTake(project) ? ""
+            : (project.local_prompts || []).filter(row => row.enabled !== false).map(row => row.prompt).join("\n"))).length;
         const budget = Number(widget(node, "character_budget")?.value || 6800);
         charPill.textContent = `${total} / ${budget} chars`;
         charPill.className = `iamccs-pr-pill ${total > 7000 ? "warn" : "ok"}`;
@@ -1927,11 +2129,12 @@ function mountPrompter(node) {
     localPreview.oninput = () => {
         project.final_local_prompt_override_enabled = true;
         project.final_local_prompt_override = localPreview.value;
-        if (project.extended_conditioning_policy === "evolving" && canonicalMode(project.task_mode) === "fl2va") {
+        if (project.extended_conditioning_policy === "evolving" && isLongTake(project)) {
             project.evolving_timeline = localPreview.value;
-            project.sections.action = localPreview.value;
+            if (project.task_mode === "fl2va") project.sections.action = localPreview.value;
             project.sections.shot_list = localPreview.value;
         }
+        renderFinalLocals();
         refreshFinalStatus();
         commit();
     };
@@ -1939,9 +2142,13 @@ function mountPrompter(node) {
     const renderPreview = () => {
         const isFl2va = canonicalMode(project.task_mode) === "fl2va";
         finalKicker.textContent = isFl2va ? "Final GLOBAL prompt · editable queue truth" : "Final prompt · editable queue truth";
-        localFinalWrap.style.display = isFl2va && project.extended_conditioning_policy !== "continuous" ? "flex" : "none";
+        const showLocals = project.extended_conditioning_policy !== "continuous"
+            && (isFl2va || isLongTake(project) || project.local_prompts?.some(row => row.enabled !== false && row.prompt?.trim()));
+        localFinalWrap.style.display = showLocals ? "flex" : "none";
         preview.value = effectiveGlobalPrompt(project);
-        if (isFl2va) localPreview.value = effectiveLocalPrompt(project);
+        localPreview.value = effectiveLocalPrompt(project);
+        renderFinalLocals();
+        showReviewState();
         refreshFinalStatus();
         const fields = MODE_META[project.task_mode].sections;
         const filled = fields.filter(([key]) => String(project.sections?.[key] || "").trim()).length;
@@ -2066,11 +2273,59 @@ function mountPrompter(node) {
         const add=button("ADD SHOT / CHARACTER / VOICE BINDING");add.onclick=()=>{project.omni_voice_bindings ||= [];project.omni_voice_bindings.push({enabled:true,shot:1,picture:1,audio:1,character:""});commit();renderSections();};card.appendChild(add);
         return card;
     };
+    const graytrackingSettings = () => editGraphNodes().find(n => nodeType(n) === "IAMCCS_ShotboardH3SettingsPro");
+    const standaloneGraytracker = () => editGraphNodes().find(n => nodeType(n) === "IAMCCS_GrayTracker");
+    const graytrackingMarkers = () => {
+        const current = widget(graytrackingSettings(), "h3_graytracking_markers");
+        if (current) return Boolean(current.value);
+        const nativeMode = widget(standaloneGraytracker(), "mode");
+        return nativeMode ? nativeMode.value === "tracked_markers" : project.graytracking_markers !== false;
+    };
+    const setGraytrackingMarkers = enabled => {
+        const settings = graytrackingSettings();
+        project.graytracking_markers = Boolean(enabled);
+        if (widget(settings, "h3_graytracking_markers")) {
+            setWidget(settings, "h3_graytracking_markers", Boolean(enabled));
+            settings?._iamccsSettingsProRefresh?.();
+        } else {
+            setWidget(standaloneGraytracker(), "mode", enabled ? "tracked_markers" : "gray_only");
+        }
+    };
+    const graytrackingDirection = () => graytrackingMarkers()
+        ? "GUIDE STATE: SAM foreground on neutral gray WITH moving tracking markers. Use marker displacement only as camera-motion evidence, and replace every marker and all gray with the requested environment."
+        : "GUIDE STATE: SAM foreground on neutral gray WITHOUT markers. Use source actor motion and framing as temporal authority. Replace the gray with the requested environment. Do not claim that crosses, points or other tracking marks exist.";
+    const renderGraytracking = () => {
+        const panel = el("section", "iamccs-pr-section");
+        panel.append(el("div", "iamccs-pr-section-title", "GRAYTRACKING REFERENCE · guide and generation route"));
+        const engine = el("select"); engine.setAttribute("aria-label", "GrayTracking generation engine");
+        engine.add(new Option("REF2VA · reference generation", "ref2va")); engine.add(new Option("CharSwap · LoRA", "charswap"));
+        engine.value = project.graytracking_engine;
+        engine.onchange = () => { project.graytracking_engine = engine.value; commit(); };
+        panel.append(engine);
+        const settings = graytrackingSettings();
+        for (const [field, label, fallback] of [["enabled", "Prepare source with SAM (OFF for an already prepared guide)", false], ["markers", "GrayTracker markers (OFF = SAM + gray only)", true]]) {
+            const input = el("input"); input.type = "checkbox"; input.setAttribute("aria-label", label);
+            const current = widget(settings, "h3_graytracking_" + field);
+            input.checked = field === "markers" ? graytrackingMarkers() : current ? Boolean(current.value) : fallback;
+            input.disabled = field === "enabled" && !current;
+            const wrap = el("label", "", label); wrap.prepend(input); panel.append(wrap);
+            input.onchange = () => {
+                if (field === "markers") setGraytrackingMarkers(input.checked);
+                else { setWidget(settings, "h3_graytracking_" + field, input.checked); settings?._iamccsSettingsProRefresh?.(); }
+                commit(); aiStatus.textContent = "Guide state updated. Rewrite REQUEST to update the prompt for this marker state; existing authored text is preserved.";
+            };
+        }
+        panel.append(el("p", "", "Picture roles and REQUEST define the actual appearance and environment. Video 1 owns performance, timing, framing and camera. " +
+            (settings ? "Marker style/depth and export controls are in Settings PRO → SAM / GRAYTRACKER; inspect the prepared guide before H3." :
+                "Marker style/depth controls are on IAMCCS_GrayTracker. The marker switch updates that node directly. Queue its connected video-preview output and inspect the guide before H3.")));
+        return panel;
+    };
     const renderSections = () => {
         center.replaceChildren();
         activePromptArea = null;
         activePromptKey = null;
         center.appendChild(tagDeck);
+        if (project.task_mode === "graytracking_reference") center.appendChild(renderGraytracking());
         if (isEditMode(project.task_mode)) center.appendChild(renderEditMedia());
         if (project.omni_preset && project.task_mode === "ref2va") center.appendChild(renderOmniBindings());
         if (project.multitracks_preset) {
@@ -2093,9 +2348,20 @@ function mountPrompter(node) {
         }
         const imageMode = project.task_mode === "reference_image";
         const swapChar = isEditMode(project.task_mode);
-        if (!imageMode && !swapChar) {
-            const helper = createModeHelper(project.task_mode);
-            helper.open = false;
+        {
+            const key = currentModeKey();
+            const helper = createModeHelper(key === "omni" || key === "multitracks" ? project.task_mode : key,
+                { select:makeModePicker(), settings:generationModeName(key) });
+            const linkedMode = el("div", "iamccs-pr-mode-note");
+            const refreshLinkedMode = () => {
+                const active = String(widget(shotboardsForPrompter(node)[0], "task_mode")?.value || "");
+                linkedMode.textContent = active ? "Connected Shotboard: " + (generationModeName(active) || active)
+                    : "Connect a Shotboard through CineLinX to check the active generation mode.";
+            };
+            helper.append(linkedMode);
+            refreshLinkedMode();
+            helper.open = quickStartOpen;
+            helper.ontoggle = () => { quickStartOpen = helper.open; if (helper.open) refreshLinkedMode(); };
             center.appendChild(helper);
         }
         const requestCard = el("section", "iamccs-pr-section");
@@ -2103,16 +2369,20 @@ function mountPrompter(node) {
         requestCard.style.cssText = "border:2px solid #a077cf;background:#271c3c;padding:12px";
         const requestHead = el("div", "iamccs-pr-section-head");
         requestHead.style.cssText="height:auto;min-height:38px;flex-wrap:wrap;padding:6px 10px";
-        const extendedEvolving = project.task_mode === "fl2va" && project.extended_conditioning_policy === "evolving";
-        const extendedContinuous = project.task_mode === "fl2va" && project.extended_conditioning_policy === "continuous";
-        const requestAI = button(extendedEvolving ? "✦ REQUEST AI + TIMED PROMPTS" : extendedContinuous ? "✦ REQUEST → CONTINUOUS GLOBAL" : "✦ REQUEST → GLOBAL", "iamccs-pr-field-ai");
+        const extendedEvolving = isLongTake(project) && project.extended_conditioning_policy === "evolving";
+        const extendedContinuous = isLongTake(project) && project.extended_conditioning_policy === "continuous";
+        const requestAI = button(extendedEvolving ? "✦ REQUEST → GLOBAL + TIMED LOCALS" : extendedContinuous ? "✦ REQUEST → CONTINUOUS GLOBAL" : "✦ REQUEST → GLOBAL", "iamccs-pr-field-ai");
         const requestStory = button("✦ REQUEST → GLOBAL + LOCALS", "iamccs-pr-field-ai");
         requestStory.style.display = imageMode || swapChar || extendedEvolving || extendedContinuous ? "none" : "";
         if (swapChar) requestAI.textContent = project.task_mode === "ref2va_vfx_edit" ? "✦ REQUEST → VFX EDIT PROMPT" : "✦ REQUEST → SWAPCHAR PROMPT";
         requestStory.onclick = async () => {
             if (!project.request.trim()) { aiStatus.textContent = "Write the global idea and numbered local prompt directions first."; return; }
+            if (node._iamccsPromptAiBusy) return;
+            const originalProject = project, originalRequest = project.request, originalMode = currentModeKey();
+            node._iamccsPromptAiBusy = true;
+            const finish = beginAiBusy(requestStory);
             try {
-                requestStory.disabled = true; persistAI();
+                persistAI();
                 aiStatus.textContent = "Developing global direction and numbered local prompts…";
                 const response = await fetchAI("/iamccs/prompter/visual-story", {
                     method: "POST", headers: {"Content-Type":"application/json"},
@@ -2122,8 +2392,15 @@ function mountPrompter(node) {
                 });
                 const data = await response.json();
                 if (!response.ok || !data.ok) throw Error(data.error || `HTTP ${response.status}`);
+                if (project !== originalProject || project.request !== originalRequest || currentModeKey() !== originalMode)
+                    throw Error("REQUEST or mode changed while the writer was working. Run the request again.");
+                beginReview();
                 snapshotProject("request global and locals");
                 project.sections = {};
+                project.final_prompt_override_enabled = false;
+                project.final_prompt_override = "";
+                project.final_local_prompt_override_enabled = false;
+                project.final_local_prompt_override = "";
                 const globalKey = ({ref2va:"detailed_description",v2va_object_swap:"v2va_interval_edits",audio_driven:"audio_timed_performance",multi_shot_lipsync:"multishot_shot_plan"})[project.task_mode] || "scene";
                 if (project.task_mode === "fl2va") {
                     project.final_prompt_override_enabled = true;
@@ -2135,11 +2412,12 @@ function mountPrompter(node) {
                     prompt:[shot.local_prompt,shot.h3_transition_prompt].filter(Boolean).join("\n")}));
                 project.injection_target = "global";
                 aiApiKey.value = ""; commit(); renderSections(); renderPreview();
+                inspector.select("prompt");
                 workspace?.showReview();
                 aiStatus.className = "iamccs-pr-ai-status ok";
                 aiStatus.textContent = `Global + ${project.local_prompts.length} local prompts ready. Review, then INJECT → SHOTBOARD.`;
             } catch (error) { aiStatus.className = "iamccs-pr-ai-status error"; aiStatus.textContent = error.message; }
-            finally { requestStory.disabled = false; }
+            finally { node._iamccsPromptAiBusy = false; aiApiKey.value = ""; finish(); }
         };
         const requestActions = el("div", "iamccs-pr-request-actions");
         requestActions.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:stretch;gap:6px;width:100%;min-width:0;max-width:100%;height:auto;margin-left:0;flex:1 1 100%";
@@ -2163,10 +2441,10 @@ function mountPrompter(node) {
             requestAI.textContent = "✦ REQUEST → H3 IMAGE PROMPT";
         }
         requestHead.append(el("div","iamccs-pr-section-title","REQUEST · describe what you want"), requestActions);
-        const requestBox = el("textarea", "iamccs-pr-text"); requestBox.value = project.request;
+        const requestBox = el("textarea", "iamccs-pr-text"); requestBox.value = normalizeActingTags(project.request);
         if (swapChar) requestBox.title = project.task_mode === "ref2va_vfx_edit" ? "Describe the visual effect, its location and motion. Vision reads the selected source video." : "Optional edits to the swap contract. Blank REQUEST uses this same structure and the actual identity in Picture 1.";
         requestBox.placeholder = project.task_mode === "ref2va_vfx_edit" ? "Example: animate drifting fog between the trees behind the character while retaining the performance and camera." : extendedEvolving
-            ? "Describe the complete take in natural language and state the real action-change times you want. Example: she walks toward camera; at 12 seconds she changes action; at 22 seconds another action begins. Untimed opening action runs from 0 to the first explicit timestamp."
+            ? "Describe the opening image or scene, then the first action and each timed change. Example: close-up of a woman by a window. From 0 to 3 seconds she looks past the lens. At 3 seconds she stiffens. At 7 seconds she pulls back."
             : extendedContinuous
                 ? "Describe the single action that must continue uninterrupted for the complete take. Do not divide it into times or phases."
                 : "Describe the global scene, then: Prompt 1: I want… Prompt 2: then… Prompt 3: finally… Choose GLOBAL + LOCALS to develop all numbered prompts and inject them together.";
@@ -2176,23 +2454,76 @@ function mountPrompter(node) {
         requestAI.onclick = () => {
             project.request = requestBox.value;
             return runAIRewrite({
-            directTargetKeys: extendedEvolving
-                ? ["boundary_frames", "reference_use", "identity_continuity_locks", "light_and_image", "camera", "action", "shot_list", "non_diegetic_music"]
-                : extendedContinuous
-                    ? ["action"]
-                    : MODE_META[project.task_mode].sections.map(([key]) => key),
+            directTargetKeys: requestTargetKeys(project),
             triggerButton:requestAI,
             narrativeRequest:requestBox.value,
             });
         };
-        requestCard.append(requestHead, requestBox, el("div","iamccs-pr-tip", swapChar
+        const supportsActing = ["t2va", "i2va", "fl2va", "ref2va", "audio_driven", "multi_shot_lipsync"].includes(project.task_mode);
+        if (supportsActing) {
+            requestHead.style.setProperty("padding-bottom", "16px", "important");
+            requestHead.style.setProperty("flex-shrink", "0", "important");
+            const actingHeader = el("div", "iamccs-pr-request-actions");
+            actingHeader.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 0 100%;padding:7px 0 6px;border-top:1px solid #66538c";
+            const subject = el("select"), emotion = el("select"), strength = el("select");
+            const subjects = new Set([1, 2, 3, 4]);
+            const definitions = String(project.sections?.subject_definitions || project.sections?.audio_subject_map || "");
+            for (const match of `${requestBox.value}\n${definitions}`.matchAll(/<Subject\s+([1-9][0-9]*)>/gi)) subjects.add(Number(match[1]));
+            for (const n of [...subjects].sort((a, b) => a - b)) subject.add(new Option(`Subject ${n}`, String(n)));
+            for (const name of Object.keys(H3_EMOTION_PRESETS)) emotion.add(new Option(name, name));
+            for (let n = 1; n <= 5; n++) strength.add(new Option(String(n), String(n)));
+            for (const [key, control] of Object.entries({subject, emotion, strength})) {
+                control.value = actingSelection[key];
+                control.onchange = () => { actingSelection[key] = control.value; };
+                control.style.setProperty("color-scheme", "light", "important");
+                control.style.setProperty("color", "#241a36", "important");
+                control.style.setProperty("background-color", "#fffdf8", "important");
+                control.style.setProperty("border", "1px solid #78678f", "important");
+                control.style.setProperty("padding", "3px 6px", "important");
+                control.style.setProperty("min-height", "25px", "important");
+            }
+            const insertActing = button("INJECT ACTING", "iamccs-pr-field-ai");
+            const feedback = el("div", "iamccs-pr-ai-status");
+            feedback.setAttribute("role", "status");
+            feedback.style.flex = "1 0 100%";
+            let resetActingButton;
+            insertActing.onclick = () => {
+                const name = emotion.value;
+                const level = strength.value;
+                const prose = H3_EMOTION_PRESETS[name][Number(level) - 1];
+                const block = `<Subject ${subject.value}> got the following emotion: <emo>${prose}</emo>`;
+                const position = requestBox.selectionEnd;
+                if (!insertIntoActiveField(block, "", {area:requestBox, start:position, end:position})) return;
+                tagHint.textContent = "Acting preset inserted in REQUEST.";
+                feedback.textContent = `Subject ${subject.value} · ${name} ${level} inserted in REQUEST.`;
+                feedback.className = "iamccs-pr-ai-status ok";
+                insertActing.textContent = "✓ ACTING INSERTED";
+                insertActing.style.background = "#246a55";
+                clearTimeout(resetActingButton);
+                resetActingButton = setTimeout(() => {
+                    insertActing.textContent = "INJECT ACTING";
+                    insertActing.style.background = "";
+                }, 1250);
+            };
+            for (const [label, control] of [["Subject", subject], ["Emotion", emotion], ["Strength", strength]]) {
+                const field = fieldLabel(label, control);
+                field.style.cssText = "display:inline-flex;align-items:center;gap:6px";
+                actingHeader.appendChild(field);
+            }
+            actingHeader.append(insertActing, feedback);
+            requestHead.appendChild(actingHeader);
+            requestActions.remove();
+        }
+        requestCard.append(requestHead, requestBox);
+        if (supportsActing) requestCard.appendChild(requestActions);
+        requestCard.append(el("div","iamccs-pr-tip", swapChar
             ? project.task_mode === "ref2va_vfx_edit" ? "Add a source video in Prompter or the dedicated VFX backend branch. Describe the visual change in REQUEST, review the sampled frames, then INJECT the vfx_edit prompt. Select REF2VA VFX EDIT in Settings PRO." : "Add Picture 1 with ADD AI REFERENCE IMAGES. Use the explicit AI controls to analyze or rewrite, then review the result. INJECT transfers the current prompt to Shotboard without starting AI or Queue. The first image supplies identity, never a keyframe. Without a Prompter image, the backend reference is used. Select SUBJECT SWAP -LorA in Settings PRO."
             : imageMode
             ? "1. Add references. REQUEST is optional: when blank, Vision identifies the actual subjects and builds the selected preset while preserving the reference style. 2. Press REQUEST → H3 IMAGE PROMPT. 3. Review FINAL PROMPT, then INJECT → SHOTBOARD."
             : extendedEvolving
-            ? "REQUEST AI + TIMED PROMPTS prepares the timed phases without changing the Shotboard. Press INJECT → SHOTBOARD to create the editable Extended Prompt blocks; this happens only while EXTENDED EVOLVING is active. The visible Shotboard blocks then remain Queue truth."
+            ? "Review the opening Global and each timed Local. After Accept, INJECT → SHOTBOARD creates the editable Extended Prompt blocks."
             : extendedContinuous
-                ? "REQUEST → CONTINUOUS GLOBAL rewrites only the single ACTION field. The same action is composed into GLOBAL for the whole take; no timed phases or local prompts are created."
+                ? "REQUEST → CONTINUOUS GLOBAL writes one scene and one sustained action for the whole take."
                 : "GLOBAL fills the structured global boxes. GLOBAL + LOCALS replaces the global and local draft with an ordered development of your numbered directions. Review the local slot numbers before INJECT; no generation is queued."));
         const requestStatus = el("div", "iamccs-pr-ai-status");
         requestStatus.setAttribute("role", "status");
@@ -2278,7 +2609,7 @@ function mountPrompter(node) {
         // GLOBAL document. This prevents LOCAL cards from splitting/reflowing
         // the global H3 section stack on narrower ComfyUI windows.
         if (!imageMode && !swapChar) center.appendChild(renderLocalPrompts());
-        modeButtons.forEach((item, key) => item.classList.toggle("active", key === project.task_mode && !project.omni_preset));
+        modeButtons.forEach((item, key) => item.classList.toggle("active", key === currentModeKey()));
         omniButton.classList.toggle("active", project.omni_preset && project.task_mode === "ref2va");
         multitracksButton.classList.toggle("active", Boolean(project.multitracks_preset));
         modeNote.textContent = meta.subtitle;
@@ -2306,7 +2637,8 @@ function mountPrompter(node) {
     const renderControls = () => {
         nameInput.value = project.project_name;
         policy.value = project.merge_policy;
-        conditioningMode.value = project.extended_conditioning_policy;
+        headerMode.value = currentModeKey();
+        headerMode.title = "H3 Settings PRO: " + (generationModeName(headerMode.value) || "Choose the matching generation route");
         const desiredExamples = project.task_mode === "fl2va"
             ? [[project.extended_conditioning_policy === "evolving" ? "army_extended" : "army_continuous",
                 project.extended_conditioning_policy === "evolving" ? "Army Extended" : "Army Continuous"]]
@@ -2386,15 +2718,6 @@ function mountPrompter(node) {
         commit();
     };
 
-    const activateConditioningMode = (policyName) => {
-        snapshotProject(`conditioning mode ${policyName}`);
-        if (policyName !== "default") project.task_mode = "fl2va";
-        project.extended_conditioning_policy = policyName;
-        project.conditioning_mode_explicit = true;
-        renderControls(); renderSections(); commit();
-    };
-    conditioningMode.onchange = () => activateConditioningMode(conditioningMode.value);
-
     applyReferencePresetBtn.onclick = () => {
         snapshotProject("reference baseline");
         const preset = referencePresetSelect.value;
@@ -2451,11 +2774,11 @@ function mountPrompter(node) {
         if (narrativeRequest === null && activePromptKey === "request") {
             narrativeRequest = activePromptArea?.value ?? project.request;
             project.request = narrativeRequest;
-            directTargetKeys = project.extended_conditioning_policy === "continuous"
-                ? ["action"] : MODE_META[project.task_mode].sections.map(([key]) => key);
+            directTargetKeys = requestTargetKeys(project);
         }
         if (node._iamccsPromptAiBusy) { aiStatus.textContent = "An AI rewrite is already running; wait for the spinner to finish."; return; }
         const requestMode = project.task_mode;
+        const requestPolicy = project.extended_conditioning_policy;
         if (isEditMode(project.task_mode)) editMediaConfig();
         const swapSignature = swapcharSignature(project, aiVisualFiles);
         const allSections = Object.fromEntries(
@@ -2472,10 +2795,10 @@ function mountPrompter(node) {
             targetKeys = [aiScope.value];
         }
         const isExtendedEvolvingRequest = narrativeRequest !== null
-            && requestMode === "fl2va"
+            && isLongTake(project)
             && project.extended_conditioning_policy === "evolving";
         const isExtendedContinuousRequest = narrativeRequest !== null
-            && requestMode === "fl2va"
+            && isLongTake(project)
             && project.extended_conditioning_policy === "continuous";
         const isSwapCharRequest = narrativeRequest !== null && isEditMode(requestMode);
         const isImageRequest = narrativeRequest !== null && requestMode === "reference_image";
@@ -2490,9 +2813,9 @@ function mountPrompter(node) {
                     ? (emptySheetDirection || "Build one static image autonomously from the supplied reference images and Vision observations. Identify only the actual visible subjects and props; do not assume a person, gender or object.")
                     : `Turn this REQUEST into one static H3 image prompt. Use the supplied references as visual authority. Preserve their medium, photographic or illustrative style, lighting, palette, texture, lens character and finish unless the REQUEST explicitly asks for a different style. REQUEST: ${String(narrativeRequest).trim()}`)
                 : isExtendedEvolvingRequest
-                ? `Turn this REQUEST into MiniMax H3 FL2VA Extended Evolving conditioning. Treat every timestamp supplied by the user as immutable. ACTION and SHOT_LIST must be IDENTICAL canonical timelines with EXACTLY ONE PHASE PER LINE. EVERY LINE MUST START WITH ITS TIMESTAMP OR RANGE; NEVER PLACE [ONSET ONCE], [RESOLVED STATE] OR [THEN SUSTAIN] BEFORE THE TIMESTAMP. If the REQUEST begins with untimed action before its first explicit timestamp T, encode that opening phase as “0-T seconds: ...”. Every later phase boundary must come only from timestamps explicitly supplied by the user. Use ONLY these exact tags: [ONSET ONCE], [RESOLVED STATE], [THEN SUSTAIN]. Never output [ONSET_once], [SUSTAIN], or tag aliases. For any transient event followed by continued behavior, put the transient event only in ONSET ONCE and the continuing positive state only in THEN SUSTAIN. Example grammar: “0-T seconds: [ONSET ONCE] <single event>; [THEN SUSTAIN] <ongoing observable state>”. RESOLVED STATE is optional and, when used, must state the immediate positive post-event state. RESOLVED STATE and THEN SUSTAIN must NEVER repeat, negate, or refer back to the completed onset event: never write phrases such as “after the scream has finished”, “without repeating the scream”, “do not repeat”, or “before N seconds”. Keep stable visual information only in BOUNDARY_FRAMES, REFERENCE_USE, IDENTITY_CONTINUITY_LOCKS, LIGHT_AND_IMAGE and CAMERA. Keep all actions, vocal events, performance changes and time-dependent sound only inside ACTION and SHOT_LIST. A breath, brief vocalization, glance, impact, gesture, stop, turn, opening/closing action, or performance start is an ONSET ONCE when it initiates a longer phase. Use positive observable H3 language. The only normal negative wording allowed is an explicit music absence such as “No score” in NON_DIEGETIC_MUSIC. REQUEST: ${String(narrativeRequest).trim()}`
+                ? `Turn this REQUEST into MiniMax H3 ${requestMode.toUpperCase()} Extended Evolving conditioning. Write the initial scene, subjects and stable camera in GLOBAL fields (${requestMode === "t2va" ? "SCENE, LIGHT_AND_IMAGE, CAMERA" : "BOUNDARY_FRAMES, REFERENCE_USE, IDENTITY_CONTINUITY_LOCKS, LIGHT_AND_IMAGE, CAMERA"}). GLOBAL describes the still image or opening composition: identity, pose, eyeline, setting, style, lighting and framing. Keep all timing, actions, reactions, camera moves and timed sound in LOCAL fields. Put every action or change in its own timed LOCAL phase in ${requestMode === "t2va" ? "SHOT_LIST" : "ACTION"}. Preserve the user's timestamps for the whole authored take. If the brief gives only a start time for the last LOCAL, use a start-only line and let the generation timeline supply its end. Start each LOCAL line with its time or range. Use only canonical [ONSET ONCE], [RESOLVED STATE] and [THEN SUSTAIN] tags. Put the first action in a LOCAL starting at 0 seconds, or retain its explicitly authored start time. Use [ONSET ONCE] only when paired with a positive [THEN SUSTAIN] state. Keep timed audio and performance in the corresponding phase, preserving supplied dialogue. REQUEST: ${String(narrativeRequest).trim()}`
                 : isExtendedContinuousRequest
-                    ? `Turn this REQUEST into one MiniMax H3 FL2VA CONTINUOUS prompt. Preserve exactly the single action requested by the user and make that same action continue uninterrupted through the complete take. Do not create timestamps, phases, shot divisions, local prompts, additional actions or editorial cuts. Put the action in ACTION and keep identity, environment and camera continuity in their proper fields; the Prompter will compose all of it into GLOBAL only. Preserve supplied dialogue verbatim and do not invent a transcript. REQUEST: ${String(narrativeRequest).trim()}`
+                    ? `Turn this REQUEST into one MiniMax H3 ${requestMode.toUpperCase()} Continuous prompt. Preserve one uninterrupted take with the single action supplied by the user. Use stable subject, setting and camera fields and preserve dialogue verbatim. Put the action in ${requestMode === "t2va" ? "SHOT_LIST" : "ACTION"}. Do not create timestamps, local phases or cuts. REQUEST: ${String(narrativeRequest).trim()}`
                     : `Turn this REQUEST into the selected MiniMax global fields. Preserve supplied dialogue verbatim; do not invent a transcript. REQUEST: ${String(narrativeRequest).trim()}`)
             : aiDirection.value.trim();
         if (narrativeRequest !== null && !String(narrativeRequest).trim() && !isImageRequest && !isSwapCharRequest) { aiStatus.textContent = "Write your narrative REQUEST first."; return; }
@@ -2541,8 +2864,9 @@ function mountPrompter(node) {
                     sections: rewriteInputSections,
                     target_keys: targetKeys,
                     request_text: narrativeRequest,
+                    graytracking_markers: project.task_mode === "graytracking_reference" ? graytrackingMarkers() : null,
                     multitracks: {enabled:Boolean(project.multitracks_preset), lipsync:Boolean(project.multitracks_lipsync), transcript:project.multitracks_transcript || ""},
-                    user_direction: project.omni_preset && project.task_mode === "ref2va" ? `${omniRequestDirection(project)}\n${direction}` : project.task_mode === "reference_image"
+                    user_direction: project.task_mode === "graytracking_reference" ? `${graytrackingDirection()}\n${direction}` : project.omni_preset && project.task_mode === "ref2va" ? `${omniRequestDirection(project)}\n${direction}` : project.task_mode === "reference_image"
                         ? `${project.image_preset === "reference_sheet" ? "REFERENCE SHEET: one combined canvas containing every requested character and prop." : "SINGLE STATIC IMAGE."}\n${direction}` : direction,
                     vision_model: aiVisionModel.value.trim(),
                     images: imagePayload,
@@ -2555,13 +2879,12 @@ function mountPrompter(node) {
             if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
             if (!targetKeys.some(key => String(data.sections?.[key] || "").trim()))
                 throw new Error("The model returned no H3 prompt fields. Choose another model and retry.");
-            if (project.task_mode !== requestMode || (narrativeRequest !== null && project.request !== narrativeRequest) || targetKeys.some(key => String(project.sections?.[key] || "").trim() !== allSections[key]))
+            if (project.task_mode !== requestMode || project.extended_conditioning_policy !== requestPolicy || (narrativeRequest !== null && project.request !== narrativeRequest) || targetKeys.some(key => String(project.sections?.[key] || "").trim() !== allSections[key]))
                 throw new Error("The mode or target boxes changed while AI was working. Your edits were kept; request a new rewrite.");
             if (isEditMode(requestMode) && swapcharSignature(project, aiVisualFiles) !== swapSignature)
                 throw new Error("The SwapChar reference changed during AI analysis. Request a new rewrite.");
-            const rewrittenSections = isImageRequest
-                ? { ...project.sections, ...Object.fromEntries(MODE_META.reference_image.sections.map(([key]) => [key, ""])) }
-                : { ...project.sections };
+            const rewrittenSections = { ...project.sections };
+            if (narrativeRequest !== null) for (const key of targetKeys) rewrittenSections[key] = "";
             Object.entries(data.sections || {}).forEach(([key, value]) => {
                 if (targetKeys.includes(key)) rewrittenSections[key] = String(value || "");
             });
@@ -2571,23 +2894,14 @@ function mountPrompter(node) {
             }
             let timed = "";
             if (isExtendedEvolvingRequest) {
-                const rawTimed = String(rewrittenSections.action || rewrittenSections.shot_list || narrativeRequest || "").trim();
+                const rawTimed = String((requestMode === "t2va" ? rewrittenSections.shot_list : rewrittenSections.action || rewrittenSections.shot_list) || "").trim();
                 if (!rawTimed) throw new Error("The AI response has no readable action timeline. Nothing was injected.");
-                const shotboard = shotboardsForPrompter(node)[0];
-                let duration = 0;
-                try {
-                    const timeline = JSON.parse(String(widget(shotboard, "timeline_data")?.value || "{}"));
-                    duration = Number(timeline.duration_seconds || widget(shotboard, "duration_seconds")?.value || 0);
-                } catch {}
-                if (!(duration > 0)) {
-                    const suppliedSeconds = extractExplicitEvolvingSeconds(narrativeRequest).map((item) => item.value);
-                    duration = Math.max(1, ...suppliedSeconds, ...extractExplicitEvolvingSeconds(rawTimed).map((item) => item.value));
-                }
-                timed = validateCanonicalEvolvingTimeline(rawTimed, duration);
+                timed = validateCanonicalEvolvingTimeline(rawTimed);
                 validateEvolvingTimelineAgainstRequest(narrativeRequest, timed);
-                rewrittenSections.action = timed;
+                if (requestMode === "fl2va") rewrittenSections.action = timed;
                 rewrittenSections.shot_list = timed;
             }
+            beginReview();
             snapshotProject(narrativeRequest !== null ? "AI request rewrite" : "AI field rewrite");
             project.sections = rewrittenSections;
             if (isEditMode(requestMode)) project.swapchar_ai_signature = swapSignature;
@@ -2597,13 +2911,13 @@ function mountPrompter(node) {
             project.final_local_prompt_override = "";
             if (isExtendedEvolvingRequest) {
                 project.evolving_timeline = timed;
-                project.sections.action = timed;
+                if (requestMode === "fl2va") project.sections.action = timed;
                 project.sections.shot_list = timed;
                 project.local_prompts = [];
             } else if (isExtendedContinuousRequest) {
                 // Continuous owns one user-authored action in GLOBAL. Remove
                 // any stale timeline/local material left by Default/Evolving.
-                project.sections.shot_list = "";
+                if (requestMode === "fl2va") project.sections.shot_list = "";
                 project.evolving_timeline = "";
                 project.local_prompts = [];
             }
@@ -2611,7 +2925,8 @@ function mountPrompter(node) {
             renderSections();
             renderPreview();
             commit();
-            if (narrativeRequest !== null) workspace?.showReview();
+            inspector.select("prompt");
+            workspace?.showReview();
             aiStatus.className = "iamccs-pr-ai-status ok";
             const visualCount = Number(data.report?.visual_references?.length || 0);
             aiStatus.textContent = isExtendedEvolvingRequest
@@ -2619,6 +2934,8 @@ function mountPrompter(node) {
                 : isExtendedContinuousRequest
                     ? `Continuous action ready${visualCount ? ` with ${visualCount} visual reference(s)` : ""}. It will be injected in GLOBAL only, without timed or local divisions.`
                 : `Improved: ${(data.report?.rewritten_sections || Object.keys(data.sections || {})).join(", ")}${visualCount ? ` with ${visualCount} visual reference(s)` : ""}. Review, then inject.`;
+            const actingCount = Number(data.report?.preserved_acting_cues || 0);
+            if (actingCount) aiStatus.textContent += ` Preserved acting blocks: ${actingCount}.${data.report?.acting_timing_source === "authored" ? " Used the time ranges from REQUEST." : ""}`;
             return true;
         } catch (error) {
             aiStatus.className = "iamccs-pr-ai-status error";
@@ -2677,6 +2994,7 @@ function mountPrompter(node) {
             };
             inject.onclick=()=>{
                 try {
+                    if (review()) throw Error("Accept or discard the translation before injecting.");
                     commit();
                     const shotboard = shotboardsForPrompter(node)[0];
                     if (typeof shotboard?._iamccsMiniMaxInjectPrompt !== "function") throw Error("Connect a ready Shotboard first.");
@@ -2704,7 +3022,11 @@ function mountPrompter(node) {
                     const result=await response.json(); if(!response.ok||!result.ok) throw new Error(result.error||`HTTP ${response.status}`);
                     if(project.task_mode!==requestMode || row.prompt!==rough) throw new Error("Your box changed while AI was working; your edit was kept.");
                     if(!result.sections?.[key]) throw new Error("No local prompt returned.");
-                    snapshotProject(`AI local slot ${row.slot} rewrite`);row.prompt=String(result.sections[key]);area.value=row.prompt;commit();aiStatus.textContent=`LOCAL ${row.slot} rewritten. Review, then Inject Shotboard.`;
+                    beginReview();
+                    snapshotProject(`AI local slot ${row.slot} rewrite`);
+                    row.prompt=String(result.sections[key]);area.value=row.prompt;
+                    renderPreview();commit();inspector.select("prompt");workspace?.showReview();
+                    aiStatus.textContent=`LOCAL ${row.slot} rewritten. Accept or discard in Generation review.`;
                 } catch(error){aiStatus.textContent=`Local rewrite failed: ${error.message}`;}
                 finally{done();node._iamccsPromptAiBusy=false;aiApiKey.value="";}
             };
@@ -2727,13 +3049,26 @@ function mountPrompter(node) {
         commit(); renderControls(); renderSections(); renderPreview();
     };
 
-    modeButtons.forEach((item, key) => {
+    modeButtons.forEach((item, presetKey) => {
         item.onclick = () => {
+            const [key, conditioning = "default"] = presetKey.split(":");
+            if (currentModeKey() === presetKey) return;
+            snapshotProject("translation mode change");
             project.multitracks_preset = false;
-            const previousMode = project.task_mode;
-            if (previousMode !== key) snapshotProject(`mode change ${previousMode} → ${key}`);
+            if (project.extended_conditioning_policy !== conditioning || project.task_mode !== key) {
+                project.evolving_timeline = "";
+                if (project.extended_conditioning_policy !== "default" || conditioning !== "default") project.local_prompts = [];
+            }
+            project.extended_conditioning_policy = conditioning;
+            project.conditioning_mode_explicit = true;
             project.omni_preset = false;
             project.task_mode = key;
+            if (key === "graytracking_reference") {
+                project.injection_target = "global"; project.local_prompts = [];
+                const roles = visualRolesForTarget();
+                for (const [slot, role] of [["1", "identity"], ["2", "composition"]])
+                    if (!roles[slot] || ["opening", "closing", "reference"].includes(roles[slot])) roles[slot] = role;
+            }
             if (key === "v2va_face_swap_lora") {
                 project.request ||= SWAPCHAR_REQUEST;
                 project.sections.swap_prompt ||= SWAPCHAR_PROMPT;
@@ -2767,28 +3102,29 @@ function mountPrompter(node) {
         const isI2va = canonicalMode(project.task_mode) === "i2va";
         const imageOnly = project.task_mode === "reference_image";
         const swapChar = isEditMode(project.task_mode);
-        const continuousOnly = imageOnly || swapChar || (isFl2va && project.extended_conditioning_policy === "continuous");
+        if (review()) return;
+        const graytracking = project.task_mode === "graytracking_reference";
+        const continuousOnly = imageOnly || swapChar || graytracking || (isLongTake(project) && project.extended_conditioning_policy === "continuous");
+        const evolving = isLongTake(project) && project.extended_conditioning_policy === "evolving";
+        const requiredMode = isFl2va ? "fl2va_extended_av" : "t2va_continuous";
         const finalGlobalPrompt = effectiveGlobalPrompt(project).trim();
         let finalLocalPrompt = continuousOnly ? "" : effectiveLocalPrompt(project).trim();
-        if (project.extended_conditioning_policy === "evolving" && isFl2va) {
+        if (evolving) {
             try {
                 validateEvolvingGlobalPrompt(finalGlobalPrompt);
-                const shotboard = shotboardsForPrompter(node)[0];
-                let duration = 0;
-                try {
-                    const timeline = JSON.parse(String(widget(shotboard, "timeline_data")?.value || "{}"));
-                    duration = Number(timeline.duration_seconds || widget(shotboard, "duration_seconds")?.value || 0);
-                } catch {}
-                if (!(duration > 0)) duration = Math.max(1, ...extractExplicitEvolvingSeconds(finalLocalPrompt).map((item) => item.value));
-                finalLocalPrompt = validateCanonicalEvolvingTimeline(finalLocalPrompt, duration);
-                if (String(project.request || "").trim()) validateEvolvingTimelineAgainstRequest(project.request, finalLocalPrompt);
+                if (!finalGlobalPrompt || !finalGlobalPrompt.split("\n").some(line => {
+                    const text = line.trim();
+                    return text && !/^(?:integrated_multimodal_description:|overall_soundscape:|non_diegetic_music:|N\/A)$/i.test(text);
+                }))
+                    throw Error("Write the opening scene in GLOBAL before injecting timed locals.");
+                finalLocalPrompt = validateCanonicalEvolvingTimeline(finalLocalPrompt);
                 // The editable FINAL LOCAL/TIMELINE box is the exact schedule authority.
                 // Canonicalization is visible immediately so what the filmmaker reads is Queue Truth.
                 project.final_local_prompt_override_enabled = true;
                 project.final_local_prompt_override = finalLocalPrompt;
                 localPreview.value = finalLocalPrompt;
                 project.evolving_timeline = finalLocalPrompt;
-                project.sections.action = finalLocalPrompt;
+                if (isFl2va) project.sections.action = finalLocalPrompt;
                 project.sections.shot_list = finalLocalPrompt;
             } catch (error) {
                 injectStatus.className = "iamccs-pr-inject-status error";
@@ -2797,7 +3133,7 @@ function mountPrompter(node) {
             }
         }
         commit();
-        const activeLocals = continuousOnly ? [] : (project.local_prompts || []).filter(row => row.enabled !== false && String(row.prompt || "").trim());
+        const activeLocals = (continuousOnly || evolving) ? [] : (project.local_prompts || []).filter(row => row.enabled !== false && String(row.prompt || "").trim());
         if (!finalGlobalPrompt && !finalLocalPrompt && !activeLocals.length) {
             injectStatus.className = "iamccs-pr-inject-status error";
             injectStatus.textContent = "Nothing injected: fill at least one prompt section.";
@@ -2811,6 +3147,28 @@ function mountPrompter(node) {
         }
         const shotboard = targets[0];
         try {
+            if (graytracking) {
+                const expected = project.graytracking_engine === "charswap" ? "v2va_face_swap_lora" : "ref2va";
+                if (String(widget(shotboard, "task_mode")?.value || "") !== expected)
+                    throw Error("Select the matching " + (expected === "ref2va" ? "REF2VA" : "SUBJECT SWAP · LoRA") + " generation mode in Settings PRO before injecting.");
+                project.graytracking_markers = graytrackingMarkers(); commit();
+                const settings = graytrackingSettings(), roles = visualRolesForTarget();
+                for (let index = 0; aiVisualFiles.length && index < 4; index++) {
+                    if (index >= aiVisualFiles.length) { setWidget(settings, "reference_role_" + (index + 1), "disabled"); continue; }
+                    const role = roles[String(index + 1)] || (index === 0 ? "identity" : "composition");
+                    setWidget(settings, "reference_role_" + (index + 1), ({identity:"subject_identity",composition:"composition",style:"style",ignore:"disabled"})[role] || "subject_identity");
+                }
+                if (expected === "ref2va") setWidget(settings, "reference_video_role", "motion_camera");
+                settings?._iamccsSettingsProRefresh?.();
+            }
+            if (isLongTake(project) && String(widget(shotboard, "task_mode")?.value || "") !== requiredMode)
+                throw Error("Select " + generationModeName(currentModeKey()) + " in H3 Settings PRO before injecting.");
+            if (evolving && !isFl2va) {
+                const timeline = JSON.parse(String(widget(shotboard, "timeline_data")?.value || "{}"));
+                const visualSlots = (timeline.segments || timeline.rows || []).filter(row => !row?.placeholder
+                    && !["audio", "motion", "video"].includes(String(row?.type || "image").toLowerCase()));
+                if (visualSlots.length > 1) throw Error("T2V Evolving needs one take. Remove extra Shotboard slots.");
+            }
             if (swapChar && widget(shotboard, "task_mode")?.value !== project.task_mode)
                 throw new Error("Select the matching SUBJECT SWAP -LorA or REF2VA VFX EDIT mode in Settings PRO before INJECT.");
             if (imageOnly && widget(shotboard, "task_mode")?.value !== "reference_image")
@@ -2867,15 +3225,13 @@ function mountPrompter(node) {
                 shotboard._iamccsMiniMaxSetImageReferences(aiVisualFiles.map(item => item.path));
             }
             const boardMode = String(widget(shotboard, "task_mode")?.value || "").toLowerCase();
-            const evolvingExtended = isFl2va
-                && project.extended_conditioning_policy === "evolving"
-                && boardMode === "fl2va_extended_av";
+            const evolvingExtended = evolving && boardMode === requiredMode;
             // DEFAULT keeps the normal GLOBAL/LOCAL authoring contract.
             // CONTINUOUS deliberately folds the one authored action into GLOBAL.
             // EVOLVING keeps timed actions in its dedicated schedule.
             const queuePrompt = finalGlobalPrompt;
             const injectedResults = [];
-            if (isFl2va || imageOnly || swapChar) {
+            if (isFl2va || imageOnly || swapChar || graytracking || isLongTake(project)) {
                 if (queuePrompt) injectedResults.push(shotboard._iamccsMiniMaxInjectPrompt({
                     prompt:queuePrompt,target:"global",mergePolicy:project.merge_policy
                 }));
@@ -2917,15 +3273,17 @@ function mountPrompter(node) {
             if (!swapChar && project.extended_conditioning_policy === "default") {
                 conditioningResult = typeof shotboard._iamccsMiniMaxSetConditioningSchedule === "function"
                     ? shotboard._iamccsMiniMaxSetConditioningSchedule({policy:"default"}) : null;
-            } else if (boardMode === "fl2va_extended_av") {
+            } else if (boardMode === requiredMode && isLongTake(project)) {
                 if (typeof shotboard._iamccsMiniMaxSetConditioningSchedule !== "function") throw new Error("Reload ComfyUI so the Extended AV conditioning bridge is available.");
                 let timeline = {};
                 try { timeline = JSON.parse(String(widget(shotboard, "timeline_data")?.value || "{}")); } catch {}
                 const duration = Number(timeline.duration_seconds || widget(shotboard, "duration_seconds")?.value || 0);
+                const fps = Math.max(1, Number(timeline.frame_rate || timeline.fps || widget(shotboard, "frame_rate")?.value || 24));
                 const sourceText = project.extended_conditioning_policy === "evolving" ? finalLocalPrompt : "";
-                const beats = project.extended_conditioning_policy === "evolving" ? parseEvolvingTimeline(sourceText, duration) : [];
+                const beats = evolving ? parseEvolvingTimeline(sourceText) : [];
+                const requestedDurationSeconds = evolving ? evolvingInjectionDuration(beats, duration, fps) : duration;
                 conditioningResult = shotboard._iamccsMiniMaxSetConditioningSchedule({
-                    policy:project.extended_conditioning_policy, beats, globalContext:queuePrompt, sourceText
+                    policy:project.extended_conditioning_policy, beats, globalContext:queuePrompt, sourceText, requestedDurationSeconds
                 });
             }
             injectStatus.className = "iamccs-pr-inject-status ok";
@@ -2935,7 +3293,8 @@ function mountPrompter(node) {
                 : isI2va && compactI2VPaths.length
                 ? ` ${compactI2VPaths.length} ordered I2VA image slot(s) synchronized as independent hard-cut shots.`
                 : (uniqueVisualPaths.length ? ` ${uniqueVisualPaths.length} visual path(s) synchronized to Shotboard.` : "");
-            injectStatus.textContent = `Injected into ${injectedTargets.join(", ") || "Extended timed blocks"}.${conditioningResult ? ` Extended AV ${conditioningResult.policy.toUpperCase()} · ${conditioningResult.eventCount} timed event(s).` : ""}${visualStatus} The editable FINAL GLOBAL/LOCAL text and visible Shotboard boxes are now Queue truth; Queue was not started.`;
+            const durationStatus = conditioningResult?.durationExtended ? ` Take extended to ${conditioningResult.durationSeconds}s.` : "";
+            injectStatus.textContent = `Injected into ${injectedTargets.join(", ") || "Extended timed blocks"}.${conditioningResult ? ` Extended AV ${conditioningResult.policy.toUpperCase()} · ${conditioningResult.eventCount} timed event(s).` : ""}${durationStatus}${visualStatus} The editable FINAL GLOBAL/LOCAL text and visible Shotboard boxes are now Queue truth; Queue was not started.`;
             injectBtn.textContent = "INJECTED ✓";
             setTimeout(() => { injectBtn.textContent = "INJECT → SHOTBOARD"; }, 1200);
         } catch (error) {
@@ -3051,6 +3410,7 @@ function mountPrompter(node) {
         // Saved workflows may retain an old oversized node rectangle. Keep the
         // DOM surface flush with the normal node frame instead of leaving a
         // large empty canvas-colored gutter around it.
+        if (review()) workspace?.showReview();
         this.setSize(PROMPTER_NODE_SIZE.slice());
         this.setDirtyCanvas?.(true, true);
         return result;
@@ -3093,6 +3453,7 @@ function mountPrompter(node) {
     renderSections();
     renderAIProviderChrome();
     commit();
+    if (review()) workspace?.showReview();
     if (["qwen_native", "lm_studio"].includes(aiProvider.value)) setTimeout(() => loadAIModels({ quiet: true }), 0);
 }
 

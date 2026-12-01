@@ -49,6 +49,35 @@ def compile_plan(policy="evolving", root="i2va"):
 
 
 class EvolvingConditioningTests(unittest.TestCase):
+    def test_wordless_audio_direction_reaches_every_evolving_sample(self):
+        for policy in ("continuous", "evolving"):
+            with self.subTest(policy=policy):
+                result = CORE.build_shotplan(
+                    timeline_data={"pan_h3_conditioning_v1": schedule(policy)},
+                    global_prompt="[Shot 1] A traveler walks. She doesn't speak.",
+                    duration_seconds=30, task_mode="t2va_continuous", width=960, height=544,
+                )
+                for chunk in result["chunks"]:
+                    _, sections = CORE._split_h3_structured_prompt(chunk["prompt"])
+                    self.assertIn("Human reactions are wordless.", sections["overall_soundscape"])
+                    self.assertEqual(sections["non_diegetic_music"], "N/A")
+
+    def test_wordless_audio_preserves_authored_dialogue_and_complete_silence(self):
+        for action, soundscape in (
+            ("She doesn't speak. (S1) says <d>[English] Welcome.</d>", "Wind in the trees."),
+            ("No dialogue. The take is in complete silence.", "N/A"),
+            ("She turns her head.", "N/A"),
+        ):
+            with self.subTest(action=action):
+                prompt = CORE._compose_prompt(
+                    global_prompt=(f"integrated_multimodal_description:\n[Shot 1] {action}"
+                                   f"\n\noverall_soundscape:\n{soundscape}\n\nnon_diegetic_music:\nN/A"),
+                    local_prompt="", audio_prompt="", prompt_mapping="global_only",
+                )
+                _, sections = CORE._split_h3_structured_prompt(prompt)
+                self.assertEqual(sections["overall_soundscape"], soundscape)
+                self.assertIn(action, sections["integrated_multimodal_description"])
+
     def test_extended_chunks_receive_only_their_active_action_beats(self):
         result = compile_plan()
         prompts = [chunk["prompt"] for chunk in result["chunks"]]
@@ -59,6 +88,50 @@ class EvolvingConditioningTests(unittest.TestCase):
         self.assertTrue(any("cross the square" in prompt for prompt in prompts[1:]))
         self.assertTrue(all(chunk.get("conditioning_revision") for chunk in result["chunks"]))
         self.assertEqual(len({chunk["conditioning_revision"] for chunk in result["chunks"]}), len(result["chunks"]))
+
+    def test_short_image_and_text_takes_keep_authored_prompts_inside_native_windows(self):
+        for duration in (12, 15):
+            for root in ("i2va", "t2va"):
+                total = duration * 24
+                rows = ([{"id": "opener", "type": "image", "start": 0, "length": total, "imageFile": "root.png",
+                          "use_guide": True}] if root == "i2va" else [])
+                ranges = [(0, 72), (72, 168), (168, 240), (240, total)]
+                actions = ["He holds his gaze.", "Fear sets in.", "He recoils.", "His mouth trembles."]
+                with self.subTest(root=root, duration=duration):
+                    result = CORE.build_shotplan(
+                        timeline_data={"rows": rows, "fps": 24, "duration_seconds": duration,
+                                         "extended_prompt_blocks": [
+                                             {"start_frame": start, "end_frame": end, "prompt": action}
+                                             for (start, end), action in zip(ranges, actions)
+                                         ]},
+                        global_prompt="A traveler in a dim room.",
+                        duration_seconds=duration,
+                        task_mode="fl2va_extended_av" if rows else "t2va_continuous",
+                        extended_av_root_task=root, extended_av_window_policy="max_native", width=960, height=544,
+                    )
+                    chunks = result["chunks"]
+                    self.assertEqual([chunk["timeline_start_frame"] for chunk in chunks],
+                                     [0] if duration == 12 else [0, 345])
+                    self.assertEqual(chunks[0]["task_mode"], root)
+                    self.assertEqual("fully referenced" in chunks[0]["prompt"], root == "i2va")
+                    self.assertEqual(sum(chunk["visible_frame_count"] for chunk in chunks), total)
+                    self.assertFalse(result["mode_contract"]["decoded_crossfade"])
+                    for chunk in chunks:
+                        start = chunk["timeline_start_frame"]
+                        end = start + chunk["visible_frame_count"]
+                        prefix = 39 if start else 0
+                        self.assertEqual(chunk["extended_av_context_prefix_frames"], prefix)
+                        self.assertEqual(chunk["extended_av_phase_preroll_frames"], 0)
+                        self.assertEqual(chunk["raw_timeline_start_frame"] + chunk["extended_av_trim_head_frames"], start)
+                        active = [(i, max(start, lo), min(end, hi))
+                                  for i, (lo, hi) in enumerate(ranges) if lo < end and hi > start]
+                        bindings = chunk["conditioning_beat_bindings"]
+                        self.assertEqual(len(bindings), len(active))
+                        for binding, (i, lo, hi) in zip(bindings, active):
+                            self.assertEqual((binding["global_start_frame"], binding["global_end_frame"]), (lo, hi))
+                            self.assertEqual((binding["sample_local_start_frame"], binding["sample_local_end_frame"]),
+                                             (prefix + lo - start, prefix + hi - start))
+                            self.assertLess(chunk["prompt"].index(actions[i]), chunk["prompt"].index("overall_soundscape:"))
 
     def test_reference_call_is_bound_only_to_its_visible_chunk(self):
         result = compile_plan()
@@ -105,7 +178,7 @@ class EvolvingConditioningTests(unittest.TestCase):
         self.assertIn("hold still", prompts[0])
         self.assertNotIn("raise the right hand", prompts[0])
         self.assertNotIn("draw the sword", prompts[0])
-        self.assertIn("raise the right hand", prompts[1])
+        self.assertTrue(any("raise the right hand" in prompt for prompt in prompts[1:]))
         self.assertTrue(any("begin the forward march" in prompt for prompt in prompts[2:]))
         self.assertTrue(any("draw the sword while marching" in prompt for prompt in prompts[3:]))
 

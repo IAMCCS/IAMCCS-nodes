@@ -4,12 +4,13 @@ const source = fs.readFileSync(require('path').join(__dirname, '..', 'web', 'iam
 const settings = fs.readFileSync(require('path').join(__dirname, '..', 'web', 'iamccs_h3_settings_pro_ui.js'), 'utf8');
 const shotboard = fs.readFileSync(require('path').join(__dirname, '..', 'web', 'iamccs_minimax_h3_shotboard_ui.js'), 'utf8');
 
-assert.match(source, /new Option\("DEFAULT", "default"\)[\s\S]{0,180}new Option\("CONTINUOUS", "continuous"\)[\s\S]{0,180}new Option\("EVOLVING", "evolving"\)/,
-  'DEFAULT, CONTINUOUS and EVOLVING must share one compact dropdown');
-assert.match(source, /if \(policyName !== "default"\) project\.task_mode = "fl2va";/,
-  'Continuous and Evolving must select FL2VA automatically while Default preserves normal mode selection');
-assert.match(source, /actions\.append\(conditioningMode, restoreBtn, loadBtn, saveBtn, fileInput\)/,
-  'The compact conditioning dropdown must replace the two toolbar buttons');
+for (const preset of ["fl2va:continuous", "fl2va:evolving", "t2va:continuous", "t2va:evolving"]) {
+  assert.ok(source.includes(`["${preset}",`), `Both mode pickers need ${preset}`);
+}
+assert.ok(source.includes('const headerMode = makeModePicker()'));
+assert.ok(source.includes('select:makeModePicker()'));
+assert.doesNotMatch(source, /const conditioningMode =|new Option\("DEFAULT", "default"\)/,
+  'The old standalone conditioning dropdown is removed');
 assert.doesNotMatch(source, /const continuousBtn = button|const evolvingBtn = button/,
   'Separate Continuous/Evolving buttons must stay removed');
 assert.doesNotMatch(source, /actions\.append\(exampleSelect, exampleBtn/,
@@ -26,16 +27,59 @@ assert.match(source, /Use positive language; do not write negative prompt lists|
   'Extended evolving UI contract must remain present');
 assert.doesNotMatch(source, /using “0-8 seconds: action” for the first range and “At 8 seconds action” for each later change/,
   'Extended evolving AI rewrite must not hardcode 8-second phase templates');
-assert.match(source, /const rewrittenSections = \{ \.\.\.project\.sections \};[\s\S]{0,2200}project\.sections = rewrittenSections;/,
+const rewrite = source.slice(source.indexOf('const performAIRewrite'), source.indexOf('const renderLocalPrompts'));
+assert.ok(rewrite.includes('timed = validateCanonicalEvolvingTimeline(rawTimed);'),
+  'Translation must not use the connected Shotboard duration as a maximum');
+const functions = source.slice(source.indexOf('function canonicalEvolvingTagText'), source.indexOf('const actingBlockPattern'));
+const parse = new Function(functions + '\nreturn { parseEvolvingTimeline, validateCanonicalEvolvingTimeline, evolvingInjectionDuration };')();
+const longTake = "0-7.5 seconds: He holds his gaze.\n7.5-18 seconds: His hand tenses.\nAt 18 seconds: He looks down.";
+const edited = parse.validateCanonicalEvolvingTimeline(longTake);
+assert.deepStrictEqual(parse.parseEvolvingTimeline(edited).map(b => [b.start_seconds, b.end_seconds]),
+  [[0, 7.5], [7.5, 18], [18, null]]);
+assert.throws(() => parse.validateCanonicalEvolvingTimeline(edited, 12), /ends at 18s.*Shotboard ends at 12s/);
+assert.throws(() => parse.validateCanonicalEvolvingTimeline("At 12 seconds: He blinks.", 12), /starts at 12s.*Shotboard ends at 12s/);
+assert.deepStrictEqual(parse.parseEvolvingTimeline(edited, 24).map(b => b.end_seconds), [7.5, 18, 24]);
+assert.throws(() => parse.validateCanonicalEvolvingTimeline("0-10 seconds: Hold still.\nAt 7 seconds: Look down."), /overlaps the next Local/);
+const beatsForInject = parse.parseEvolvingTimeline("0-3 seconds: Wait.\n3-12 seconds: Look down.\n12-20 seconds: Look up.");
+assert.equal(parse.evolvingInjectionDuration(beatsForInject, 12), 20);
+assert.equal(parse.evolvingInjectionDuration(beatsForInject, 24), 24);
+assert.equal(parse.evolvingInjectionDuration(parse.parseEvolvingTimeline(edited), 12), 28.5);
+const shotboardBridge = shotboard.slice(shotboard.indexOf('    node._iamccsMiniMaxSetConditioningSchedule ='),
+  shotboard.indexOf('    const applyExternalTimelineData'));
+const makeBridge = new Function('node', 'timeline', 'setDurationSeconds', 'durationFloorSeconds', 'writeTimeline', 'draw',
+  'isTimelineImageSegment', shotboardBridge + '\nreturn node._iamccsMiniMaxSetConditioningSchedule;');
+const mockTimeline = {duration_seconds:12, frame_rate:24, segments:[]};
+const mockNode = {widgets:[{name:'task_mode',value:'fl2va_extended_av'}]};
+const settingsNode = {widgets:[{name:'duration_seconds',value:12}], properties:{}, _iamccsH3InitializedFromShotboardId:'board'};
+mockNode.id = 'board';
+const settingsSyncSource = shotboard.slice(shotboard.indexOf('    syncShotboardToExternalH3Settings = ('),
+  shotboard.indexOf('    node._iamccsSyncShotboardToExternalH3Settings ='));
+const makeSettingsSync = new Function('node', 'timeline', 'linkedH3SettingsNode', 'getWidget', 'sameH3SettingsValue',
+  'emitH3SettingsChanged', 'let syncingExternalH3Settings = false, syncShotboardToExternalH3Settings;\n' +
+  settingsSyncSource + '\nreturn syncShotboardToExternalH3Settings;');
+const syncSettings = makeSettingsSync(mockNode, mockTimeline, () => settingsNode,
+  (n, name) => n.widgets.find(w => w.name === name), Object.is, () => {});
+const schedule = makeBridge(mockNode, mockTimeline, value => { mockTimeline.duration_seconds = value; }, () => 0,
+  () => syncSettings('timeline_write', {durationSeconds:mockTimeline.duration_seconds, frameRate:24}), () => {}, () => false);
+const receipt = schedule({policy:'evolving', beats:beatsForInject, requestedDurationSeconds:20});
+assert.equal(receipt.durationSeconds, 20);
+assert.equal(receipt.durationExtended, true);
+assert.equal(settingsNode.widgets[0].value, 20);
+assert.deepStrictEqual(mockTimeline.extended_prompt_blocks.map(b => [b.start_frame, b.end_frame]), [[0,72],[72,288],[288,480]]);
+schedule({policy:'continuous', requestedDurationSeconds:30});
+assert.equal(mockTimeline.duration_seconds,20, 'Only Evolving inject may extend the take duration');
+
+assert.ok(rewrite.indexOf('validateEvolvingTimelineAgainstRequest(narrativeRequest, timed)') <
+  rewrite.indexOf('project.sections = rewrittenSections'),
   'AI rewrites must validate timed output before replacing the visible project fields');
 assert.ok(source.includes('const second = "\\\\d+(?::\\\\d+(?:[.,]\\\\d+)?)?|\\\\d+(?:[.,]\\\\d+)?";'),
   'Narrative timed requests must recognise clock-style tokens while splitting inline phases');
 assert.match(source, /const aiModelPicker = el\("select"\)/,
   'Local provider models must use an explicit select instead of a value-filtered datalist');
-assert.match(source, /aiModelPicker\.replaceChildren\([\s\S]{0,180}new Option\(name, name\)/,
-  'Every model returned by Ollama must be mounted as a selectable option');
-assert.match(source, /aiModelPicker\.onchange[\s\S]{0,260}model selected:/,
-  'Changing a local model must immediately update the visible selected-model status');
+assert.match(source, /aiModelPicker\.replaceChildren\(\.\.\.names\.map/,
+  'Every model returned by the selected provider is selectable');
+assert.match(source, /aiModelPicker\.onchange[\s\S]{0,350}model selected:/,
+  'Changing a local model must update the visible selected-model status');
 assert.doesNotMatch(source, /const aiModelList = el\("datalist"\)/,
   'The native datalist must not hide non-matching models behind the previously selected model text');
 
@@ -56,8 +100,8 @@ assert.match(source, /project\?\.extended_conditioning_policy === "continuous"[\
   'Continuous mode must not compose a local prompt');
 assert.match(source, /continuous_action:[\s\S]{0,500}Do not divide it into timed phases or local prompts/,
   'Continuous mode must express one uninterrupted user action in GLOBAL');
-assert.match(source, /extendedContinuous\s*\? \["action"\]/,
-  'Continuous REQUEST AI must ask the model for one action field only');
+assert.ok(source.includes('Put the action in ${requestMode === "t2va" ? "SHOT_LIST" : "ACTION"}'),
+  'Continuous REQUEST identifies the mode-specific action field alongside stable scene fields');
 assert.match(source, /isExtendedContinuousRequest\) \{[\s\S]{0,350}project\.sections\.shot_list = "";[\s\S]{0,350}project\.local_prompts = \[\];/,
   'Continuous AI success must clear stale timed and local prompt divisions');
 assert.match(shotboard, /selectedPolicy === "default"[\s\S]{0,500}delete timeline\.pan_h3_conditioning_v1/,
@@ -95,9 +139,9 @@ assert.match(source, /function validateCanonicalEvolvingTimeline\(/,
   'Extended Evolving must reject non-canonical carried-state prompting');
 assert.match(source, /function validateEvolvingGlobalPrompt\(/,
   'Extended Evolving must reject timed or negative action syntax in GLOBAL');
-assert.match(source, /EVERY LINE MUST START WITH ITS TIMESTAMP OR RANGE/,
+assert.match(source, /Start each LOCAL line with its time or range/,
   'AI authoring contract must require timestamp-first phase grammar');
-assert.match(source, /Never output \[ONSET_once\], \[SUSTAIN\]/,
+assert.match(source, /Use only canonical \[ONSET ONCE\]/i,
   'AI authoring contract must prohibit legacy tag aliases');
 
 
@@ -111,8 +155,8 @@ assert.match(source, /iamccs-pr-request-actions/,
 for (const hidden of ['latent_go_ahead', 'longvid_motion_context', 'longvid_continuous_guided', 'longvid_masked_loop_guided', 'guided_av_loop_experimental']) {
   assert.match(settings, new RegExp(`HIDDEN_MODES[^;]+${hidden}`), `${hidden} must stay hidden in Settings PRO`);
 }
-assert.match(settings, /LONGVID POSITIONED GUIDED · 2 HIGH PASS/);
-assert.match(settings, /LONGVID POSITIONED GUIDED · AUDIOCUSTOM/);
+assert.match(settings, /HIDDEN_MODES[^;]+"longvid_guides"/, 'Legacy positioned guide presets stay hidden');
+assert.match(settings, /"t2va_continuous"[^\n]+Prompter Evolving adds timed Local blocks/);
 assert.match(settings, /key === "longvid_guides"[\s\S]{0,300}longvid_pianosequenza_2stage_enabled", true/,
   'LongVid positioned guided must activate the two-stage path');
 console.log('Prompter + Settings PRO Extended UI regression tests OK');

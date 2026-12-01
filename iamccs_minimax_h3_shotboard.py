@@ -26,6 +26,7 @@ import folder_paths
 from .iamccs_h3_advisor import describe_asset, recipes, validate_settings
 from .iamccs_h3_lora_catalog import is_native_pdd_candidate
 from .iamccs_h3_face_swap import settings_schema as face_swap_schema, face_swap_settings, validate_plan as validate_face_swap_plan
+from .iamccs_h3_graytracking import settings_schema as graytracking_schema, configuration as graytracking_configuration
 from .iamccs_h3_character_swap_lora import settings_schema as character_swap_schema, swap_plan
 from .iamccs_h3_vfx_edit import settings_schema as vfx_edit_schema
 from .iamccs_h3_omni import configure as configure_omni
@@ -4808,6 +4809,7 @@ class IAMCCS_MiniMaxH3ShotPlanner:
         configure_pika(plan, saved_settings)
         configure_video_decoder(plan, saved_settings, folder_paths.get_filename_list("vae"))
         configure_plate_refine(plan, saved_settings)
+        plan["graytracking"] = graytracking_configuration(saved_settings)
         # h3_move.configure(plan, saved_settings, move_requested)  # MOVE disabled
         chunk_frames = [int(chunk.get("frame_count", 0) or 0) for chunk in plan.get("chunks", [])]
         max_chunk_frames = max(chunk_frames, default=0)
@@ -7686,6 +7688,7 @@ class IAMCCS_ShotboardH3Settings:
             **video_decoder_schema(),
             **plate_refine_schema(),
             **final_finish_schema,
+            **graytracking_schema(),
             # **h3_move.schema(),  # MOVE disabled
         })}
 

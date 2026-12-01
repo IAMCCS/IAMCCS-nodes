@@ -26,7 +26,7 @@ function inject(mode, options = {}) {
   const context = vm.createContext({
     project, node:{_iamccsPromptAiBusy:false}, injectBtn:{}, injectStatus:{},
     aiVisualFiles:[{path:'new-reference.png'}],
-    canonicalMode:value=>value,
+    canonicalMode:value=>value, review:()=>options.pending, isLongTake:()=>false,
     isEditMode:value=>['v2va_face_swap_lora','ref2va_vfx_edit'].includes(value),
     effectiveGlobalPrompt:()=>options.global ?? 'CURRENT GLOBAL',
     effectiveLocalPrompt:()=>options.local ?? '',
@@ -52,6 +52,7 @@ for (const mode of ['t2va','i2va','ref2va','fl2va','multi_shot_lipsync']) {
   assert.equal(result.status.className,'iamccs-pr-inject-status ok', result.status.textContent);
   assert.deepEqual(result.calls.map(call=>[call.target,call.prompt]),[['global','CURRENT GLOBAL'],['local_1','CURRENT A'],['local_2','CURRENT B']]);
 }
+assert.deepEqual(inject('t2va', {pending:true}).calls, []);
 const empty = inject('reference_image',{global:''});
 assert.equal(empty.calls.length,0);
 assert.equal(empty.status.textContent,'Nothing injected: fill at least one prompt section.');

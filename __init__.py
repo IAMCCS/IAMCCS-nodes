@@ -1335,11 +1335,14 @@ def setup_api_routes() -> None:
         from aiohttp import web
 
         from .iamccs_hw_probe import recommend_settings
+        from .iamccs_h3_r49_prompt import prepare_r49_prompt
         from .iamccs_minimax_h3_ltx_tiled import upgrade_ltx_prompt
-        from .iamccs_h3_swap_video import upgrade_swap_video_prompt
+        from .iamccs_h3_swap_video import prepare_h3_optional_media_prompt, upgrade_swap_video_prompt
 
         routes = PromptServer.instance.routes
         PromptServer.instance.add_on_prompt_handler(upgrade_ltx_prompt)
+        PromptServer.instance.add_on_prompt_handler(prepare_r49_prompt)
+        PromptServer.instance.add_on_prompt_handler(prepare_h3_optional_media_prompt)
         PromptServer.instance.add_on_prompt_handler(upgrade_swap_video_prompt)
 
         @routes.get("/api/iamccs/cine/view_image")
@@ -3184,3 +3187,30 @@ NODE_DISPLAY_NAME_MAPPINGS.update(_OPEN_H3_REFINE_NAMES)
 # from .iamccs_h3_move import IAMCCS_H3MoveEngine
 # NODE_CLASS_MAPPINGS["IAMCCS_H3MoveEngine"] = IAMCCS_H3MoveEngine
 # NODE_DISPLAY_NAME_MAPPINGS["IAMCCS_H3MoveEngine"] = "IAMCCS MOVE · R49 Engine"
+
+# Standalone postproduction only; R49 generation and continuation are unchanged.
+from .iamccs_postcorrect import (
+    NODE_CLASS_MAPPINGS as _POSTCORRECT_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _POSTCORRECT_NAMES,
+    register_routes as _register_postcorrect_routes,
+)
+NODE_CLASS_MAPPINGS.update(_POSTCORRECT_CLASSES)
+NODE_DISPLAY_NAME_MAPPINGS.update(_POSTCORRECT_NAMES)
+_register_postcorrect_routes()
+
+# Standalone and shared R49 motion-guide preprocessing.
+try:
+    from .iamccs_graytracker import (
+        NODE_CLASS_MAPPINGS as _GRAYTRACKER_CLASSES,
+        NODE_DISPLAY_NAME_MAPPINGS as _GRAYTRACKER_NAMES,
+    )
+    NODE_CLASS_MAPPINGS.update(_GRAYTRACKER_CLASSES)
+    NODE_DISPLAY_NAME_MAPPINGS.update(_GRAYTRACKER_NAMES)
+    from .iamccs_h3_graytracking import (
+        NODE_CLASS_MAPPINGS as _H3_GRAYTRACKER_CLASSES,
+        NODE_DISPLAY_NAME_MAPPINGS as _H3_GRAYTRACKER_NAMES,
+    )
+    NODE_CLASS_MAPPINGS.update(_H3_GRAYTRACKER_CLASSES)
+    NODE_DISPLAY_NAME_MAPPINGS.update(_H3_GRAYTRACKER_NAMES)
+except Exception as _graytracker_error:
+    log.exception("[IAMCCS] GrayTracker registration failed: %s", _graytracker_error)

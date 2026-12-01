@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { app } from "/scripts/app.js";
+import { api } from "/scripts/api.js";
 
 const NODE_TYPES = new Set(["IAMCCS-CinePostEfx-v2", "IAMCCS_CinePostEfxV2", "IAMCCS_CineFilmGrainPro"]);
 
@@ -168,6 +169,7 @@ function findWidget(node, name) {
 
 function setWidget(node, name, value) {
     const target = findWidget(node, name);
+    if (!target && name === "film_print") (node.properties ||= {}).iamccsPendingPrint = value;
     if (!target) return;
     target.value = value;
     target.callback?.(value);
@@ -202,8 +204,13 @@ function applyLensPreset(node,presetName){
 }
 
 const PRO_FIELDS = ["engine", "preset", "input_transfer", "blend_method", "strength", "grain_size_4k_px", "softness", "roughness", "complexity", "temporal_correlation", "chroma_amount", "shadow_response", "midtone_response", "highlight_response", "red_response", "green_response", "blue_response", "seed", "frame_start", "horizontal_instability", "chroma_spill", "luma_noise", "chroma_noise", "color_drift", "edge_echo", "line_dropout", "scanline_strength", "field_interlace", "vertical_roll", "highlight_glow", "head_switch_distortion", "luma_trail", "chroma_delay", "analog_mix", "tracking_error", "tape_warp", "ghost_echo", "signal_saturation", "black_lift", "chroma_phase_noise", "chroma_loss", "grain_profile", "texture_microcontrast", "analog_color_look", "disturbance_amount", "lens_preset", "lens_master", "lens_distortion", "lens_edge_stretch", "lens_anamorphic_width", "lens_zoom", "lens_keystone_x", "lens_keystone_y", "lens_tilt_angle", "lens_focus_position", "lens_tilt_blur", "lens_chromatic_aberration", "lens_vignette", "horizontal_instability_randomness", "tracking_randomness", "tape_warp_randomness", "color_drift_randomness", "scanline_randomness", "interlace_randomness", "vertical_roll_randomness", "head_switch_randomness", "settings_json"];
+PRO_FIELDS.push("film_print");
 const SNAPSHOT_FIELDS = PRO_FIELDS.filter((name)=>name!=="settings_json"&&name!=="preset");
-function readWidget(node, name, fallback) { return findWidget(node, name)?.value ?? fallback; }
+function readWidget(node, name, fallback) {
+    const value = findWidget(node, name)?.value;
+    if (name === "film_print") return value || node.properties?.iamccsPendingPrint || "original_pipeline";
+    return value ?? fallback;
+}
 function hideWidget(target) {
     if (!target || target._iamccsProHidden) return;
     target.serializeValue ||= (() => target.value);
@@ -324,6 +331,54 @@ function applyLensPreview(data,width,height,values){
     }
     if(cocMap){const maximumSigma=Math.max(.85,Math.min(width,height)*(.004+.020*focusStrength)*tiltAmount),medium=gaussianBlurPreview(data,width,height,maximumSigma*.38),broad=gaussianBlurPreview(data,width,height,maximumSigma);for(let pixel=0;pixel<width*height;pixel++){const coc=cocMap[pixel],blend=Math.max(0,Math.min(1,(coc-.32)/.68)),broadWeight=blend*blend*(3-2*blend),amount=coc*focusStrength,index=pixel*4;for(let c=0;c<3;c++){const defocused=medium[index+c]+(broad[index+c]-medium[index+c])*broadWeight;data[index+c]+= (defocused-data[index+c])*amount;}}}
 }
+const BW_PRINTS = {
+    bw_panchromatic_soft: [.30, .55, .15, .22, .028, .966],
+    bw_ortho_silver: [.06, .61, .33, .52, .012, .986],
+    bw_pushed_hard: [.37, .51, .12, .94, .003, .998],
+};
+
+function applyPrintPreview(data, stock) {
+    const [r, g, b, contrast, black, white] = BW_PRINTS[stock];
+    for (let i = 0; i < data.length; i += 4) {
+        const grey = (r * data[i] + g * data[i + 1] + b * data[i + 2]) / 255;
+        const curve = grey * grey * (3 - 2 * grey);
+        data[i] = data[i + 1] = data[i + 2] = 255 * (black + (white - black) * (grey + contrast * (curve - grey)));
+    }
+}
+
+function videoAsset(result) {
+    const items = [result?.videos, result?.images, result?.gifs].flat().filter(Boolean);
+    return items.find(item => /\.(mp4|mov|m4v|webm|mkv)$/i.test(item?.filename) && ["input", "output", "temp"].includes(item.type));
+}
+
+function workflowMediaOptions(owner) {
+    const graph = owner.graph;
+    if (!graph) return [];
+    const seen = new Set([owner.id]);
+    const options = [];
+    const queue = [owner.getInputNode?.(owner.inputs.findIndex(input => input.name === "images"))];
+    function add(candidate, connected) {
+        const cached = candidate.properties?.iamccsLastVideo;
+        let asset = videoAsset(app.nodeOutputs?.[candidate.id]) || videoAsset({videos:[cached]});
+        if (!asset && candidate.type === "LoadVideo") {
+            const path = String(readWidget(candidate, "file", "")).replaceAll("\\", "/").split("/");
+            asset = videoAsset({videos:[{filename:path.pop(), subfolder:path.join("/"), type:"input"}]});
+        }
+        if (asset) options.push({connected, id:String(candidate.id), title:candidate.title || candidate.type, asset});
+    }
+    while (queue.length) {
+        const current = queue.shift();
+        if (!current || seen.has(current.id)) continue;
+        seen.add(current.id);
+        add(current, true);
+        (current.inputs || []).forEach((input, i) => {
+            if (["IMAGE","VIDEO","STRING","VHS_FILENAMES"].includes(input.type) && input.link != null) queue.push(current.getInputNode?.(i));
+        });
+    }
+    for (const candidate of graph._nodes || []) if (!seen.has(candidate.id)) add(candidate, false);
+    return options;
+}
+
 function mountPremiumUI(node) {
     if (node._iamccsProPremium) return;
     node._iamccsProPremium = true;
@@ -339,13 +394,31 @@ function mountPremiumUI(node) {
     ].join("");
     const q = (selector) => root.querySelector(selector);
     const controls = new Map();
+    const printWidget = findWidget(node, "film_print");
+    if (printWidget && node.properties?.iamccsPendingPrint) {
+        printWidget.value = node.properties.iamccsPendingPrint;
+        delete node.properties.iamccsPendingPrint;
+    } else if (!printWidget && !node.properties?.iamccsPendingPrint) {
+        try {
+            const saved = JSON.parse(findWidget(node, "settings_json")?.value || "{}");
+            if (saved.film_print) (node.properties ||= {}).iamccsPendingPrint = saved.film_print;
+        } catch { /* The backend validates the settings snapshot when queued. */ }
+    }
+    const printLabel = document.createElement("label");
+    printLabel.className = "pro-field pro-wide";
+    printLabel.innerHTML = "FILM PRINT<select data-select='film_print'></select>";
+    q(".pro-selects").append(printLabel);
+    const mediaSelect = document.createElement("select");
+    mediaSelect.setAttribute("aria-label", "Workflow media");
+    mediaSelect.style.maxWidth = "235px";
+    q(".pro-tools").prepend(mediaSelect);
     const markCustom = () => setWidget(node, "preset", "custom_box_values");
     const markControlCustom=(name)=>name.startsWith("lens_")?setWidget(node,"lens_preset","custom_lens"):markCustom();
     const addSelect = (name, values) => {
         const select = q("[data-select='" + name + "']");
         values.forEach((value) => select.add(new Option(value.replaceAll("_", " ").toUpperCase(), value)));
         select.value = String(readWidget(node, name, values[0]));
-        select.onchange = () => { if(name==="lens_preset"){setWidget(node,name,select.value);applyLensPreset(node,select.value);}else{if(name!=="preset")markCustom();setWidget(node,name,select.value);}sync(); };
+        select.onchange = () => { if(name==="lens_preset"){setWidget(node,name,select.value);applyLensPreset(node,select.value);}else{if(name!=="preset" && name!=="film_print")markCustom();setWidget(node,name,select.value);}sync(); };
         controls.set(name, select);
     };
     addSelect("preset", [...Object.keys(PRESETS), "custom_box_values"]);
@@ -355,6 +428,12 @@ function mountPremiumUI(node) {
     addSelect("grain_profile", ["modern_fine", "negative_stock", "high_speed_negative", "reversal_stock", "print_stock"]);
     addSelect("analog_color_look", ["neutral", "consumer_color", "warm_camcorder", "cool_camcorder", "tungsten_home_video", "fluorescent_cctv", "sodium_vapor_cctv", "late_night_blue", "sun_bleached_tape", "rf_cyan_fade", "archival_amber", "faded_magenta", "crt_broadcast", "night_vision_green"]);
     addSelect("lens_preset", [...Object.keys(LENS_PRESET_VALUES), "custom_lens"]);
+    addSelect("film_print", ["original_pipeline", "color_print", ...Object.keys(BW_PRINTS)]);
+    if (!printWidget) {
+        const select = q("[data-select='film_print']");
+        select.previousSibling.textContent = "FILM PRINT · PREVIEW ONLY";
+        select.title = "Restart the running ComfyUI instance to export this print process.";
+    }
     const paintSlider = (input) => {
         if (!input) return;
         const minimum=Number(input.min||0),maximum=Number(input.max||1),current=Number(input.value||0);
@@ -403,6 +482,17 @@ function mountPremiumUI(node) {
     node._iamccsWriteProSnapshot=writeSettingsSnapshot;
     const settingsSnapshotWidget=findWidget(node,"settings_json");
     if(settingsSnapshotWidget)settingsSnapshotWidget.serializeValue=()=>{writeSettingsSnapshot();return settingsSnapshotWidget.value;};
+    if (settingsSnapshotWidget && !printWidget) {
+        const previousBeforeQueue = settingsSnapshotWidget.beforeQueued;
+        settingsSnapshotWidget.beforeQueued = function(options) {
+            previousBeforeQueue?.call(this, options);
+            if (options?.isPartialExecution || node.mode === 2 || node.mode === 4) return;
+            if (!node.outputs?.some(output => output.links?.length)) return;
+            if (readWidget(node, "film_print") !== "original_pipeline") {
+                throw new Error("CineFX print preview is active. Restart this ComfyUI instance and refresh the page to export the selected film print.");
+            }
+        };
+    }
     q("[data-select='preset']").onchange = () => { const name=q("[data-select='preset']").value; setWidget(node,"preset",name); applyPreset(node,name); sync(); };
     const video=document.createElement("video"), image=new Image(), plateImage=new Image(); video.muted=true; video.loop=true; video.playsInline=true;
     const tonal=document.createElement("canvas"), tonalContext=tonal.getContext("2d"); tonal.width=640; tonal.height=360;
@@ -432,7 +522,13 @@ function mountPremiumUI(node) {
         const sw=media.videoWidth||media.naturalWidth||media.width,sh=media.videoHeight||media.naturalHeight||media.height,scale=Math.min(W/sw,H/sh),dw=sw*scale,dh=sh*scale;
         ctx.drawImage(media,(W-dw)/2,(H-dh)/2,dw,dh);
         const original=ctx.getImageData(0,0,W,H),output=new ImageData(new Uint8ClampedArray(original.data),W,H),data=output.data,v=overrideValues||values(),view=forcedView||q(".pro-view").value;
+        if(view==="original")return;
         if(view!=="map")applyLensPreview(data,W,H,v);
+        const stock = v.film_print || "original_pipeline";
+        const printLast = stock !== "original_pipeline";
+        const mono = Object.hasOwn(BW_PRINTS, stock);
+        if (view !== "map" && printLast) applyAnalogPreview(data, W, H, v, frame + Number(v.frame_start || 0));
+        if (view !== "map" && mono) applyPrintPreview(data, stock);
         const sourcePixels=new Uint8ClampedArray(data),sourceSample=(x,y,c)=>sourcePixels[(Math.max(0,Math.min(H-1,y))*W+Math.max(0,Math.min(W-1,x)))*4+c]/255;
         let plateData=null;
         if(v.engine==="scanned_grain_plate"&&plateImage.complete&&plateImage.naturalWidth){const pc=document.createElement("canvas"),px=pc.getContext("2d");pc.width=W;pc.height=H;px.drawImage(plateImage,0,0,W,H);plateData=px.getImageData(0,0,W,H).data;}
@@ -446,9 +542,9 @@ function mountPremiumUI(node) {
             const linear=[decodeTransfer(data[i]/255,v.input_transfer),decodeTransfer(data[i+1]/255,v.input_transfer),decodeTransfer(data[i+2]/255,v.input_transfer)],micro=Number(v.texture_microcontrast||0)*(0.16+Number(v.strength||0)*.42);
             if(micro>0){for(let c=0;c<3;c++){const local=(sourceSample(x-1,y,c)+sourceSample(x+1,y,c)+sourceSample(x,y-1,c)+sourceSample(x,y+1,c))/4,detail=data[i+c]/255-local;linear[c]=Math.max(0,linear[c]+detail*micro*.42);}}
             const luma=linear[0]*.2126+linear[1]*.7152+linear[2]*.0722,sp=clamp01(luma/.58),hp=clamp01((luma-.42)/.58),swgt=1-sp*sp*(3-2*sp),hwgt=hp*hp*(3-2*hp),mwgt=clamp01(1-swgt-hwgt),tone=Math.max(0,Math.min(2,swgt*Number(v.shadow_response||0)+mwgt*Number(v.midtone_response||0)+hwgt*Number(v.highlight_response||0))),sigma=Number(v.strength||0)*.48*tone;
-            for(let c=0;c<3;c++){const independent=proNoise(Math.floor(x/grainSize)+c*139,Math.floor(y/grainSize),currentFrame,Number(v.seed||1)+17+c*13)*sqrt3,noise=(common*(1-chroma)+independent*chroma)*responses[c],base=data[i+c]/255;let result;if(v.engine==="digital_sensor")result=encodeTransfer(linear[c]+noise*sigma*(Math.sqrt(Math.max(linear[c],1e-4))+.035+.12*rough)*.92,v.input_transfer);else if(v.blend_method==="log_density")result=encodeTransfer(Math.pow(2,-(-Math.log2(Math.max(linear[c],1e-5))-noise*sigma*.95)),v.input_transfer);else if(v.blend_method==="density_exposure")result=encodeTransfer(linear[c]*Math.exp(noise*sigma-.5*sigma*sigma),v.input_transfer);else if(v.blend_method==="linear_additive")result=encodeTransfer(linear[c]+noise*sigma*.62,v.input_transfer);else result=softLight(base,clamp01(.5+noise*sigma*1.9));data[i+c]=clamp01(result)*255;}
+            for(let c=0;c<3;c++){const independent=proNoise(Math.floor(x/grainSize)+c*139,Math.floor(y/grainSize),currentFrame,Number(v.seed||1)+17+c*13)*sqrt3,noise=mono?common:(common*(1-chroma)+independent*chroma)*responses[c],base=data[i+c]/255;let result;if(v.engine==="digital_sensor")result=encodeTransfer(linear[c]+noise*sigma*(Math.sqrt(Math.max(linear[c],1e-4))+.035+.12*rough)*.92,v.input_transfer);else if(v.blend_method==="log_density")result=encodeTransfer(Math.pow(2,-(-Math.log2(Math.max(linear[c],1e-5))-noise*sigma*.95)),v.input_transfer);else if(v.blend_method==="density_exposure")result=encodeTransfer(linear[c]*Math.exp(noise*sigma-.5*sigma*sigma),v.input_transfer);else if(v.blend_method==="linear_additive")result=encodeTransfer(linear[c]+noise*sigma*.62,v.input_transfer);else result=softLight(base,clamp01(.5+noise*sigma*1.9));data[i+c]=clamp01(result)*255;}
         }
-        if(view!=="map")applyAnalogPreview(data,W,H,v,frame+Number(v.frame_start||0));
+        if(view!=="map" && !printLast)applyAnalogPreview(data,W,H,v,frame+Number(v.frame_start||0));
         ctx.putImageData(output,0,0);
         if(view==="split"){ctx.putImageData(original,0,0,0,0,Math.floor(W/2),H);ctx.fillStyle="#efc879";ctx.fillRect(Math.floor(W/2)-1,0,2,H);}else if(view==="original")ctx.putImageData(original,0,0);
     }
@@ -528,11 +624,96 @@ function mountPremiumUI(node) {
         }
     }
     const file=q(".pro-media-file"), plateFile=q(".pro-plate-file"); function open(){file.click();} q("[data-action='open']").onclick=q("[data-action='hd-open']").onclick=open;
+    const hdMediaSelect = mediaSelect.cloneNode(false);
+    q("[data-action='hd-open']").before(hdMediaSelect);
+    const selectors = [mediaSelect, hdMediaSelect];
+    const transports = selectors.map(select => {
+        const button = document.createElement("button");
+        button.className = "pro-btn";
+        button.textContent = "Play / pause";
+        button.onclick = () => {
+            if (source !== "video") return;
+            if (video.paused) video.play().catch(() => {}); else video.pause();
+        };
+        const seek = document.createElement("input");
+        Object.assign(seek, {type:"range", min:0, max:0, step:.01, value:0});
+        seek.setAttribute("aria-label", "Preview time");
+        seek.style.width = "90px";
+        seek.oninput = () => { if (source === "video" && video.readyState) video.currentTime = Number(seek.value); };
+        select.after(button, seek);
+        return {button, seek};
+    });
+    function syncTransport() {
+        for (const {button, seek} of transports) {
+            button.textContent = video.paused ? "Play" : "Pause";
+            seek.max = Number.isFinite(video.duration) ? video.duration : 0;
+            seek.value = video.currentTime;
+        }
+    }
+    for (const event of ["loadedmetadata", "timeupdate", "play", "pause"]) video.addEventListener(event, syncTransport);
+    video.addEventListener("seeked", () => scheduleRender(true));
+    let mediaMode = node.properties?.iamccsWorkflowMedia || "";
+    let workflowUrl = "";
+    function updateWorkflowMedia() {
+        const options = workflowMediaOptions(node);
+        for (const select of selectors) {
+            select.replaceChildren(new Option("Workflow media…", ""), new Option("Follow connected video", "auto"));
+            for (const {id, title, asset} of options) select.add(new Option(title + " · " + asset.filename, id));
+            select.value = mediaMode;
+        }
+        if (!mediaMode) return;
+        const match = mediaMode === "auto" ? options.find(entry => entry.connected) : options.find(entry => entry.id === mediaMode);
+        if (!match) {
+            if (workflowUrl) { video.pause(); video.removeAttribute("src"); video.load(); source=null; workflowUrl=""; }
+            q(".pro-status").textContent = "Waiting for a saved workflow video.";
+            return;
+        }
+        const {filename, subfolder = "", type} = match.asset;
+        const address = api.apiURL("/view?" + new URLSearchParams({filename, subfolder, type}));
+        if (address === workflowUrl) return;
+        workflowUrl = address;
+        if (url) { URL.revokeObjectURL(url); url = ""; }
+        source = "video";
+        video.onloadeddata = () => {
+            q(".pro-hint").style.display = "none";
+            q(".pro-status").textContent = "Workflow video · " + filename;
+            scheduleRender(true); startVideoPreview(); video.play().catch(() => {});
+        };
+        video.onerror = () => { q(".pro-status").textContent = "Unable to preview " + filename + " in this browser."; };
+        video.src = address;
+    }
+    function setMediaMode(mode) {
+        mediaMode = mode;
+        (node.properties ||= {}).iamccsWorkflowMedia = mode;
+        workflowUrl = "";
+        updateWorkflowMedia();
+    }
+    for (const select of selectors) {
+        select.onpointerdown = updateWorkflowMedia;
+        select.onchange = () => {
+            if (!select.value && workflowUrl) {
+                video.pause(); video.removeAttribute("src"); video.load(); source = null;
+                q(".pro-hint").style.display = "grid";
+                q(".pro-status").textContent = "Choose a workflow video or open local media.";
+                scheduleRender(true);
+            }
+            setMediaMode(select.value);
+        };
+    }
+    const onWorkflowVideo = event => {
+        if (event.detail === node.graph) updateWorkflowMedia();
+    };
+    window.addEventListener("iamccs-workflow-video", onWorkflowVideo);
+    updateWorkflowMedia();
+    requestAnimationFrame(() => {
+        mediaMode = node.properties?.iamccsWorkflowMedia || mediaMode;
+        updateWorkflowMedia();
+    });
     q("[data-action='plate']").onclick=q("[data-action='hd-plate']").onclick=()=>plateFile.click();
-    file.onchange=()=>{const selected=file.files?.[0];if(!selected)return;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(selected);if(selected.type.startsWith("video/")){source="video";video.src=url;video.onloadeddata=()=>{startVideoPreview();video.play().catch(()=>{});};}else{source="image";image.src=url;image.onload=renderAll;}q(".pro-hint").style.display="none";q(".pro-status").textContent="Private preview: "+selected.name+". Not saved or queued.";file.value="";};
+    file.onchange=()=>{const selected=file.files?.[0];if(!selected)return;setMediaMode("");video.pause();video.onerror=null;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(selected);if(selected.type.startsWith("video/")){source="video";video.src=url;video.onloadeddata=()=>{startVideoPreview();video.play().catch(()=>{});};}else{source="image";image.src=url;image.onload=renderAll;}q(".pro-hint").style.display="none";q(".pro-status").textContent="Private preview: "+selected.name+". Not saved or queued.";file.value="";};
     plateFile.onchange=()=>{const selected=plateFile.files?.[0];if(!selected)return;if(plateUrl)URL.revokeObjectURL(plateUrl);plateUrl=URL.createObjectURL(selected);plateImage.src=plateUrl;plateImage.onload=renderAll;q(".pro-status").textContent="Preview plate: "+selected.name+". Connect grain_plate separately for Queue.";plateFile.value="";};
     const hdControls=q(".pro-controls").cloneNode(true); hdControls.className="pro-hd-controls"; q(".pro-hd-settings").append(hdControls);
-    hdControls.querySelectorAll("[data-select]").forEach((el)=>el.onchange=()=>{const name=el.dataset.select;if(name==="lens_preset"){setWidget(node,name,el.value);applyLensPreset(node,el.value);}else{if(name!=="preset")markCustom();setWidget(node,name,el.value);if(name==="preset")applyPreset(node,el.value);}sync();scheduleRender();});
+    hdControls.querySelectorAll("[data-select]").forEach((el)=>el.onchange=()=>{const name=el.dataset.select;if(name==="lens_preset"){setWidget(node,name,el.value);applyLensPreset(node,el.value);}else{if(name!=="preset" && name!=="film_print")markCustom();setWidget(node,name,el.value);if(name==="preset")applyPreset(node,el.value);}sync();scheduleRender();});
     hdControls.querySelectorAll("input[data-name]").forEach((el)=>el.oninput=()=>{const value=Number(el.dataset.digits)?Number(el.value):Math.round(Number(el.value));markControlCustom(el.dataset.name);setWidget(node,el.dataset.name,value);sync();scheduleRender();});
     hdControls.querySelectorAll("[data-number]").forEach((el)=>el.onchange=()=>{setWidget(node,el.dataset.number,Math.max(0,Math.trunc(Number(el.value)||0)));sync();scheduleRender();});
     q("[data-action='save']").onclick=()=>{node.properties ||= {}; node.properties.iamccsCinePostEfxV2Saved={}; PRO_FIELDS.forEach((name)=>node.properties.iamccsCinePostEfxV2Saved[name]=readWidget(node,name,null)); app.graph?.setDirtyCanvas?.(true,true); q(".pro-status").textContent="Settings committed to this node. Save the workflow to persist them on disk.";};
@@ -543,7 +724,7 @@ function mountPremiumUI(node) {
     hdClose.onclick=(event)=>{event.preventDefault();event.stopPropagation();closeHD();};
     document.addEventListener("fullscreenchange",()=>{if(document.fullscreenElement!==hdOverlay&&hdOverlay.classList.contains("open"))hdOverlay.classList.remove("open");scheduleRender();});
     document.addEventListener("keydown",(event)=>{if(event.key!=="Escape")return;if(presetOverlay.classList.contains("open"))closePresetGallery();else if(hdOverlay.classList.contains("open"))closeHD();});
-    q("[data-action='clear']").onclick=()=>{video.pause();source=null;q(".pro-hint").style.display="grid";};
+    q("[data-action='clear']").onclick=()=>{setMediaMode("");video.pause();source=null;q(".pro-hint").style.display="grid";};
     q(".pro-screen").ondragover=(event)=>event.preventDefault();q(".pro-screen").ondrop=(event)=>{event.preventDefault();const dt=new DataTransfer();if(event.dataTransfer?.files?.[0])dt.items.add(event.dataTransfer.files[0]);file.files=dt.files;file.onchange();};
     root.addEventListener("input",(event)=>{writeSettingsSnapshot();if(!event.target.closest(".pro-hd-settings"))scheduleRender();});
     root.addEventListener("change",(event)=>{writeSettingsSnapshot();if(!event.target.closest(".pro-hd-settings"))scheduleRender();});
@@ -567,6 +748,7 @@ function mountPremiumUI(node) {
     chainPreviewRestore("onMoved");
     const previousRemoved=node.onRemoved;
     node.onRemoved=function(){
+        window.removeEventListener("iamccs-workflow-video", onWorkflowVideo);
         previewRestoreVersion++;
         delete node._iamccsWriteProSnapshot;
         delete node._iamccsRenderProgramFrame;
@@ -585,6 +767,20 @@ function mountPremiumUI(node) {
 
 app.registerExtension({
     name: "IAMCCS.CinePostEfxV2.UI",
+    nodeCreated(node) {
+        if (!["SaveVideo", "VHS_VideoCombine"].includes(node.type)) return;
+        const previous = node.onExecuted;
+        node.onExecuted = function(output) {
+            const result = previous?.apply(this, arguments);
+            const asset = videoAsset(output);
+            if (asset) {
+                const {filename, subfolder, type} = asset;
+                (this.properties ||= {}).iamccsLastVideo = {filename, subfolder, type};
+                window.dispatchEvent(new CustomEvent("iamccs-workflow-video", {detail:this.graph}));
+            }
+            return result;
+        };
+    },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (!NODE_TYPES.has(nodeData?.name)) return;
         const previousCreated = nodeType.prototype.onNodeCreated;
