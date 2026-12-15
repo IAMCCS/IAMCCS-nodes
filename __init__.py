@@ -1277,6 +1277,22 @@ WEB_DIRECTORY = "./web"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
+# FrameDesigner Easy V3 uses ComfyUI's native Ideogram nodes at execution time.
+try:
+    from .iamccs_frame_designer_easy_v3 import (
+        NODE_CLASS_MAPPINGS as _EASY_V3_CLASSES,
+        NODE_DISPLAY_NAME_MAPPINGS as _EASY_V3_NAMES,
+    )
+    import nodes as _comfy_easy_nodes
+
+    # An existing standalone installation may have loaded first.
+    for _easy_id, _easy_class in _EASY_V3_CLASSES.items():
+        if _easy_id not in _comfy_easy_nodes.NODE_CLASS_MAPPINGS:
+            NODE_CLASS_MAPPINGS[_easy_id] = _easy_class
+            NODE_DISPLAY_NAME_MAPPINGS[_easy_id] = _EASY_V3_NAMES[_easy_id]
+except Exception:
+    logging.getLogger("IAMCCS").exception("FrameDesigner Easy V3 registration failed")
+
 from .iamccs_h3_face_swap import NODE_CLASS_MAPPINGS as _FACE_SWAP_NODES, NODE_DISPLAY_NAME_MAPPINGS as _FACE_SWAP_NAMES
 NODE_CLASS_MAPPINGS.update(_FACE_SWAP_NODES)
 from .iamccs_h3_reference_image import (

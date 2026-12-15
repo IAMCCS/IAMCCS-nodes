@@ -4,13 +4,22 @@
 
 # IAMCCS Nodes
 
-**Version 1.5.9 — IAMCCS_GrayTracker added + bugs fixed**
+**Version 1.5.10 — FrameDesigner Easy V3 for Ideogram 4.6**
 
 **ComfyUI tools for AI cinema, image generation, video, audio and editorial continuity.**
 
 Shotboards, model controls and production utilities for directing generative media with a filmmaker's approach.
 
 [Patreon](https://www.patreon.com/IAMCCS) · [Website](https://carminecristalloscalzi.com/) · [Gumroad](https://iamccs.gumroad.com/) · [Buy Me a Coffee](https://www.buymeacoffee.com/iamccs)
+
+## FrameDesigner Easy V3
+
+Write one sentence in **Create** or load a still in **Edit** and describe just the change. **Magic Prompt** is optional. Generate picks a fresh seed for each take.
+
+1. Update IAMCCS-nodes and use a ComfyUI build with native Ideogram 4.6 support. Install [rgthree-comfy](https://github.com/rgthree/rgthree-comfy) for the title labels.
+2. Keep one Easy installation. If you already have the standalone Easy folder, move it outside custom_nodes with ComfyUI closed before switching to this version.
+3. Restart the server, refresh the browser and open the [Easy starter workflow](example_workflows/FrameDesigner%20Easy%20V3.json). Zoom in on the central editor and choose your files in the four loaders.
+4. See the [installation guide and model links](docs/FrameDesigner_Easy_V3.md) before generating.
 
 ## New in 1.5.9: IAMCCS_GrayTracker
 

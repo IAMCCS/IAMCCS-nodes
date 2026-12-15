@@ -1,3 +1,9 @@
+## 1.5.10 — 2026-12-15 — FrameDesigner Easy V3
+
+- Added Create and single-image Edit for Ideogram 4.6 with optional Magic Prompt.
+- Added the Easy starter workflow, English labels and [setup instructions](docs/FrameDesigner_Easy_V3.md).
+- Existing Frame Designer workflows keep their node IDs.
+
 ## 1.5.9 — 2026-12-01 — IAMCCS_GrayTracker added + bugs fixed
 
 ### Added and updated
