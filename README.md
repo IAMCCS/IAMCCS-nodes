@@ -4,13 +4,20 @@
 
 # IAMCCS Nodes
 
-**Version 1.5.10 — FrameDesigner Easy V3 for Ideogram 4.6**
+**Version 1.5.11 — AnyFlow 2.0 and Turbo Fusion in H3 Settings Pro**
 
 **ComfyUI tools for AI cinema, image generation, video, audio and editorial continuity.**
 
 Shotboards, model controls and production utilities for directing generative media with a filmmaker's approach.
 
 [Patreon](https://www.patreon.com/IAMCCS) · [Website](https://carminecristalloscalzi.com/) · [Gumroad](https://iamccs.gumroad.com/) · [Buy Me a Coffee](https://www.buymeacoffee.com/iamccs)
+
+## H3 Settings Pro accelerators
+
+- **NVIDIA AnyFlow 2.0 · 4 steps · T2VA and Ref2VA.** Install the [AnyFlow 2.0 ComfyUI nodes](https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui) and put the matching [T2VA or Ref2VA adapter](https://huggingface.co/dc-ai/AnyFlow2-LoRA-Collections) in `models/loras`.
+- **LightX2V Turbo Fusion · 4 or 8 steps · Ref2VA.** Put the matching [ComfyUI adapter](https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion) in `models/loras`. Select the Full or Lite r32 variant that matches your H3 checkpoint. Use one fusion adapter per take.
+
+Restart ComfyUI and refresh the browser after installation. Choose the task and recipe in **Mode Assistant**, then open **Settings Pro → Speed** to select the matching LoRA.
 
 ## FrameDesigner Easy V3
 

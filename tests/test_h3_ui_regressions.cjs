@@ -113,7 +113,7 @@ for (const [name, steps, sampler] of [['native',20,'res_multistep'],['pdd',8,'eu
   const values = {turbo_mode:'old', pdd_lora_name:'old', fused_turbo_model_name:'minimax_fused_convrot.safetensors', shift_video:5, steps:99};
   const context = vm.createContext({node:{}, widget:(_, key)=>({value:values[key]}), setValue:(_,key,value)=>{values[key]=value;}, shotboardMode:()=> 'i2va', modeFamily:()=> 'fl2va', firstChoice:()=> 'asset', isPddLoRA:()=>true,isFastH3LoRA:()=>true,resetAcceleration:set=>{set('turbo_mode','off');set('turbo_lora_name','');set('pdd_lora_name','');set('fused_turbo_model_name','');}, document:{dispatchEvent(){}}, CustomEvent:class{}, alert:message=>{throw Error(message)}});
   context.fastH3Asset = () => 'asset';
-  vm.runInContext(rememberAttention + recipe + `applyRecipe(node, '${name}')`, context);
+  vm.runInContext(settings.slice(settings.indexOf('const ANYFLOW2_PROFILE'), settings.indexOf('function speedPresetCanonicalValues(')) + rememberAttention + recipe + `applyRecipe(node, '${name}')`, context);
   assert.equal(values.steps, steps, name); assert.equal(values.sampler_name, sampler, name);
   assert.equal(values.denoise, 1, name); assert.equal(values.shift_audio,3,name);
   assert.equal(values.shift_video,name==='sla'?6:12,name);

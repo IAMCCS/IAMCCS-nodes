@@ -20,7 +20,7 @@ for (const mode of ['t2va', 'ref2va', 'fl2va_extended_av', 't2va_continuous']) {
     document:{dispatchEvent(){}}, CustomEvent:class {constructor(name,options){this.detail=options.detail;}},
     rememberAttentionChoice(){},
   });
-  vm.runInContext(['resetAcceleration','selectedAcceleration','accelerationAvailable','applyRecipe'].map(extract).join('\n') + '\nglobalThis.apply=applyRecipe;globalThis.selected=selectedAcceleration;', context);
+  vm.runInContext(source.slice(source.indexOf('const ANYFLOW2_PROFILE'), source.indexOf('function speedPresetCanonicalValues(')) + ['resetAcceleration','selectedAcceleration','accelerationAvailable','applyRecipe'].map(extract).join('\n') + '\nglobalThis.apply=applyRecipe;globalThis.selected=selectedAcceleration;', context);
   assert.equal(context.apply(node,'pika'),true);
   for(const [name,value] of Object.entries({acceleration:'pika_h3_flex_6step',turbo_mode:'off',h3_omni_enabled:false,
     steps:6,sampler_name:'lcm',scheduler:'simple',denoise:1,shift_video:12,shift_audio:3,h3_veda_enabled:false})) {

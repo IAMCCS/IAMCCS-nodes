@@ -518,7 +518,7 @@ function installAssetOptions(node, nodeData) {
     // ComfyUI checks the backing widget's choices, even when PRO renders its
     // own controls. Restore the server list as well as the selected value.
     item.options.values = spec[0].slice();
-    for (const key of ["iamccs_h3_assets", "iamccs_h3_recipes", "iamccs_sla_available"]) if (key in declared) item.options[key] = declared[key];
+    for (const key of ["iamccs_h3_assets", "iamccs_h3_recipes", "iamccs_sla_available", "iamccs_turbo_fusion_assets", "iamccs_anyflow2_assets"]) if (key in declared) item.options[key] = declared[key];
   }
 }
 async function refreshProLoraCatalog(node, options = {}) {
@@ -1293,8 +1293,31 @@ function applyDeclaredTurboContract(node) {
   setValue(node, "steps", steps, false); return true;
 }
 
+const ANYFLOW2_PROFILE = "anyflow2_4step";
+const TURBO_FUSION_STEPS = new Map([["turbo_fusion_4step", 4], ["turbo_fusion_8step", 8]]);
+
+function anyflow2Choices(node, mode) {
+  const names = widget(node, "acceleration")?.options?.iamccs_anyflow2_assets?.[mode] || [];
+  const installed = choices(widget(node, "turbo_lora_name"));
+  return names.filter(name => installed.includes(name));
+}
+
+function turboFusionChoices(node, profile) {
+  const names = widget(node, "acceleration")?.options?.iamccs_turbo_fusion_assets?.[profile] || [];
+  const installed = choices(widget(node, "turbo_lora_name"));
+  return names.filter(name => installed.includes(name));
+}
+
 function speedPresetCanonicalValues(node) {
   const acceleration = String(widget(node, "acceleration")?.value || "native");
+  if (acceleration === ANYFLOW2_PROFILE) {
+    return {steps: 4, sampler_name: "euler", scheduler: "simple", denoise: 1, shift_video: 12, shift_audio: 3,
+      turbo_mode: "off", h3_omni_enabled: false, h3_veda_enabled: false};
+  }
+  if (TURBO_FUSION_STEPS.has(acceleration)) {
+    return {steps: TURBO_FUSION_STEPS.get(acceleration), sampler_name: "euler", scheduler: "simple", denoise: 1,
+      shift_video: 12, shift_audio: 3, turbo_mode: "early_8_10", turbo_strength: 1, turbo_sampler_mode: "stock"};
+  }
   if (["pdd_native_8step", "iamccs_progressive_pdd_2stage"].includes(acceleration)) {
     return {steps:8, sampler_name:"euler", scheduler:"simple", denoise:1, shift_video:12, shift_audio:3, pdd_strength:1};
   }
@@ -1322,6 +1345,7 @@ function selectedAcceleration(node) {
   const value = String(widget(node, "acceleration")?.value || "native");
   const turbo = String(widget(node, "turbo_mode")?.value || "off") !== "off";
   if (widget(node, "h3_omni_enabled")?.value && shotboardMode(node) === "ref2va") return "omni";
+  if (value === ANYFLOW2_PROFILE || TURBO_FUSION_STEPS.has(value)) return value;
   if (value === "pika_h3_flex_6step") return turbo ? "conflict" : "pika";
   if (value === "h3_sla") return "sla";
   if (turbo && ["pdd_native_8step", "iamccs_progressive_pdd_2stage", "fasth3_dense_6step", "matlowai_fused_turbo_manual_sigma"].includes(value)) return "conflict";
@@ -1330,6 +1354,8 @@ function selectedAcceleration(node) {
 }
 function samplingRecipeLabel(node) {
   const selected = selectedAcceleration(node), steps = Number(widget(node,"steps")?.value || 0);
+  if (selected === ANYFLOW2_PROFILE) return "NVIDIA ANYFLOW 2.0 · 4 STEPS";
+  if (TURBO_FUSION_STEPS.has(selected)) return `LIGHTX2V TURBO FUSION · ${steps} STEPS`;
   return ({pika:"PIKA FLEX",omni:"FASTH3 OMNI",native:"NATIVE",custom:"NATIVE / MANUAL",turbo:"TURBO",pdd:"PDD",fasth3:"FASTH3",sla:"SLA",fused:"FUSED",conflict:"CONFLICTING SPEED SETTINGS"}[selected] || selected) + ` · ${steps} STEPS`;
 }
 function selectedMemory(node) {
@@ -1400,6 +1426,15 @@ function applyRecipe(node, recipe) {
     set("upscale_enabled", false); set("upscale_mode", "off");
     set("h3_open_refine_enabled", true); set("rife_mode", "off");
     set("h3_open_refine_sigma_preset", "gentle_3step");
+  } else if (recipe === ANYFLOW2_PROFILE || TURBO_FUSION_STEPS.has(recipe)) {
+    if (!accelerationAvailable(node, recipe, mode)) return false;
+    const installed = recipe === ANYFLOW2_PROFILE ? anyflow2Choices(node, mode) : turboFusionChoices(node, recipe);
+    const selected = String(widget(node, "turbo_lora_name")?.value || "");
+    resetAcceleration(set);
+    set("h3_omni_enabled", false);
+    set("acceleration", recipe);
+    set("turbo_lora_name", installed.includes(selected) ? selected : installed[0]);
+    normalizeSpeedPresetContract(node);
   } else if (recipe === "pika") {
     if (!accelerationAvailable(node, "pika", mode)) return false;
     resetAcceleration(set); set("h3_omni_enabled", false); set("acceleration", "pika_h3_flex_6step");
@@ -1632,6 +1667,9 @@ function applyAccelerationChoice(node, value) {
     pdd_native_8step: "pdd",
     fasth3_dense_6step: "fasth3",
     pika_h3_flex_6step: "pika",
+    anyflow2_4step: ANYFLOW2_PROFILE,
+    turbo_fusion_4step: "turbo_fusion_4step",
+    turbo_fusion_8step: "turbo_fusion_8step",
     h3_sla: "sla",
     matlowai_fused_turbo_manual_sigma: "fused",
   };
@@ -1678,6 +1716,8 @@ function applyMemoryProfileChoice(node, value) {
 }
 
 function accelerationAvailable(node, recipe, mode = shotboardMode(node)) {
+  if (recipe === ANYFLOW2_PROFILE) return anyflow2Choices(node, mode).length > 0;
+  if (TURBO_FUSION_STEPS.has(recipe)) return mode === "ref2va" && turboFusionChoices(node, recipe).length > 0;
   if (recipe === "pika") {
     if (!["t2va", "i2va", "fl2va", "fl2va_extended_av", "t2va_continuous", "ref2va", "v2va_face_swap_lora", "ref2va_vfx_edit", "ref2vid_lipsync", "auto_from_timeline"].includes(String(mode))) return false;
     const key = `pika_flex_${modeFamily(mode, node) === "ref2" ? "ref2va" : "fl2va"}_lora`;
@@ -2057,6 +2097,33 @@ function mount(node) {
     if (name === "h3_attention_backend" && omniActive(node)) {
       for (const option of control.options) option.disabled = ["sol_low_vram", "sage_sol"].includes(option.value);
     }
+    if (name === "acceleration") {
+      for (const option of control.options) {
+        const fusionSteps = TURBO_FUSION_STEPS.get(option.value);
+        if (option.value === ANYFLOW2_PROFILE) {
+          option.textContent = "NVIDIA AnyFlow 2.0 · 4 steps";
+        } else if (fusionSteps) {
+          option.textContent = `LightX2V Turbo Fusion · ${fusionSteps} steps`;
+        } else {
+          continue;
+        }
+        option.disabled = !accelerationAvailable(node, option.value);
+      }
+    }
+    const recipe = selectedAcceleration(node);
+    const anyflow = recipe === ANYFLOW2_PROFILE;
+    if (anyflow || TURBO_FUSION_STEPS.has(recipe)) {
+      if (name === "turbo_lora_name") {
+        label.textContent = anyflow ? "AnyFlow 2.0 LoRA" : "Turbo Fusion LoRA";
+        const installed = anyflow ? anyflow2Choices(node, shotboardMode(node)) : turboFusionChoices(node, recipe);
+        for (const option of control.options) option.disabled = !installed.includes(option.value);
+      }
+      if (["steps", "sampler_name", "scheduler", "denoise", "shift_video", "shift_audio", "turbo_mode", "turbo_strength", "turbo_sampler_mode", "h3_omni_enabled"].includes(name)) {
+        control.disabled = true;
+        box.classList.add("muted");
+        box.title = "Managed by the selected sampling recipe.";
+      }
+    }
     if (selectedAcceleration(node) === "pika" && ["steps", "sampler_name", "scheduler", "denoise", "shift_video", "shift_audio", "turbo_mode", "turbo_lora_name", "turbo_strength", "pdd_lora_name", "pdd_strength", "h3_omni_enabled"].includes(name)) {
       control.disabled = true; box.classList.add("muted"); box.title = "Pika Flex owns the LCM six-NFE schedule; select another sampling recipe to change speed adapters.";
     }
@@ -2088,7 +2155,7 @@ function mount(node) {
       else setValue(node, name, value);
       if (name === "fused_turbo_model_name" && selectedAcceleration(node) === "fused") applyRecipe(node, "fused");
       if (name === "fused_turbo_sigma_preset" && selectedAcceleration(node) === "fused") normalizeSpeedPresetContract(node);
-      if (name === "turbo_mode" || name === "turbo_lora_name") applyDeclaredTurboContract(node);
+      if ((name === "turbo_mode" || name === "turbo_lora_name") && !TURBO_FUSION_STEPS.has(selectedAcceleration(node))) applyDeclaredTurboContract(node);
       refresh();
     }; box.append(control);
     const guidance = name === "h3_fast_latent_stage2_native_windows"
@@ -2373,6 +2440,10 @@ function mount(node) {
     addRecipe(speed, "NATIVE QUALITY", "native", true, selectedSpeed === "native"); addRecipe(speed, "PDD · 8 STEP", "pdd", accelerationAvailable(node,"pdd",mode), selectedSpeed === "pdd");
     addRecipe(speed, "FASTH3 OMNI · 8 STEP", "omni", mode === "ref2va", selectedSpeed === "omni");
     addRecipe(speed, "PIKA FLEX · 6 STEP", "pika", accelerationAvailable(node,"pika",mode), selectedSpeed === "pika");
+    addRecipe(speed, "NVIDIA ANYFLOW 2.0 · 4 STEP", ANYFLOW2_PROFILE, accelerationAvailable(node, ANYFLOW2_PROFILE, mode), selectedSpeed === ANYFLOW2_PROFILE);
+    for (const [recipe, steps] of TURBO_FUSION_STEPS) {
+      addRecipe(speed, `TURBO FUSION · ${steps} STEP`, recipe, accelerationAvailable(node, recipe, mode), selectedSpeed === recipe);
+    }
     addRecipe(speed, "FASTH3 · 6 STEP", "fasth3", accelerationAvailable(node,"fasth3",mode), selectedSpeed === "fasth3"); addRecipe(speed, "SLA · 4 STEP", "sla", accelerationAvailable(node,"sla",mode), selectedSpeed === "sla");
     addRecipe(speed, "FUSED FAST · T2VA ONLY", "fused", accelerationAvailable(node,"fused",mode), selectedSpeed === "fused"); grid.append(speed);
     const recipeInfo = document.createElement("p");
@@ -3036,7 +3107,7 @@ function mount(node) {
       stack.append(stackText, reset);
       recipes.append(presetGrid, stack);
     }
-    const recipeSet = active === "memory" ? [["≤ 8–12 GB · 124F / 2048 ROWS", "vram8"], ["12–16 GB · 209F / 4096 ROWS", "vram12"], ["16–24 GB · 294F / 8192 ROWS", "vram16"], ["24 GB+ · 362F / 16384 ROWS", "vram24"]] : active === "speed" ? [["NATIVE QUALITY · 20 STEP", "native"], ["PIKA FLEX · 6 STEP", "pika"], ["PDD · 8 STEP", "pdd"], ["FASTH3 · 6 STEP", "fasth3"], ["SLA · 4 STEP", "sla"], ["FUSED FAST · T2VA ONLY", "fused"]] : active === "control" ? [["ENABLE + SELECT INSTALLED MODEL", "control"]] : active === "face" ? [["SAM3 SUBJECT SWAP · SAFE DEFAULTS", "face"]] : active === "face_refine" ? [["FACE REFINE · TOGGLE", "face-refine"]] : active === "finish" ? [["OPEN-H3 REFINEMENT · 3 STEP", "open-h3-refine"], ["NATIVE DELIVERY", "native-delivery"], ["H3 DETAIL · 1-STEP REFINE", "ultimate-tiled"], ["PIXEL SAFE · LOW VRAM", "pixel-safe"], ["H3 2-PASS UPRES", "upres"], ["H3 PIXEL REFINE", "h3-pixel"], ["LTX 2.3 MASTER", "ltx-master"], ["LTX 2.3 PER-SHOT", "ltx-per-shot"], ["RTX FINAL", "rtx-final"]] : [];
+    const recipeSet = active === "memory" ? [["≤ 8–12 GB · 124F / 2048 ROWS", "vram8"], ["12–16 GB · 209F / 4096 ROWS", "vram12"], ["16–24 GB · 294F / 8192 ROWS", "vram16"], ["24 GB+ · 362F / 16384 ROWS", "vram24"]] : active === "speed" ? [["NATIVE QUALITY · 20 STEP", "native"], ["PIKA FLEX · 6 STEP", "pika"], ["TURBO FUSION · 4 STEP", "turbo_fusion_4step"], ["TURBO FUSION · 8 STEP", "turbo_fusion_8step"], ["NVIDIA ANYFLOW 2.0 · 4 STEP", ANYFLOW2_PROFILE], ["PDD · 8 STEP", "pdd"], ["FASTH3 · 6 STEP", "fasth3"], ["SLA · 4 STEP", "sla"], ["FUSED FAST · T2VA ONLY", "fused"]] : active === "control" ? [["ENABLE + SELECT INSTALLED MODEL", "control"]] : active === "face" ? [["SAM3 SUBJECT SWAP · SAFE DEFAULTS", "face"]] : active === "face_refine" ? [["FACE REFINE · TOGGLE", "face-refine"]] : active === "finish" ? [["OPEN-H3 REFINEMENT · 3 STEP", "open-h3-refine"], ["NATIVE DELIVERY", "native-delivery"], ["H3 DETAIL · 1-STEP REFINE", "ultimate-tiled"], ["PIXEL SAFE · LOW VRAM", "pixel-safe"], ["H3 2-PASS UPRES", "upres"], ["H3 PIXEL REFINE", "h3-pixel"], ["LTX 2.3 MASTER", "ltx-master"], ["LTX 2.3 PER-SHOT", "ltx-per-shot"], ["RTX FINAL", "rtx-final"]] : [];
     recipeSet.forEach(([label, id]) => {
       const deliveryRecipe = ["open-h3-refine", "native-delivery", "ultimate-tiled", "pixel-safe", "upres", "h3-pixel", "ltx-master", "ltx-per-shot", "rtx-final", "face-refine"].includes(id);
       const deliveryAvailable = id === "open-h3-refine" ? branchGate(node, "h3_open_refine_enabled").available : id === "upres"

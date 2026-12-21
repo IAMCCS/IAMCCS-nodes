@@ -36,7 +36,7 @@ from PIL import Image, ImageOps
 import comfy.utils
 from comfy.nested_tensor import NestedTensor
 import folder_paths
-from .iamccs_h3_advisor import describe_asset, validate_speed_asset
+from .iamccs_h3_advisor import ANYFLOW2_NAME, ANYFLOW2_PROFILE, TURBO_FUSION_STEPS, describe_asset, validate_speed_asset
 
 
 SHOTPLAN_TYPE = "IAMCCS_MINIMAX_H3_SHOTPLAN"
@@ -1342,6 +1342,18 @@ def _apply_turbo_lora(model, shotplan: dict[str, Any]):
     # of whether the filename retains the LightX2V publisher token.
     lower_name = lora_name.lower()
     descriptor = describe_asset(lora_name, lora_path)
+    fusion_steps = TURBO_FUSION_STEPS.get(shotplan.get("acceleration"))
+    if fusion_steps:
+        if descriptor.get("turbo_fusion_steps") != fusion_steps:
+            raise ValueError(f"The selected LoRA does not match Turbo Fusion {fusion_steps}-step.")
+        from safetensors import safe_open
+
+        projection = model.model.diffusion_model.blocks[0].adaln_proj.linear
+        with safe_open(lora_path, framework="pt", device="cpu") as adapter:
+            dimensions = (adapter.get_slice("diffusion_model.blocks.0.adaln_proj.linear.lora_B.weight").get_shape()[0],
+                          adapter.get_slice("diffusion_model.blocks.0.adaln_proj.linear.lora_A.weight").get_shape()[1])
+        if dimensions != (projection.out_features, projection.in_features):
+            raise ValueError("The Turbo Fusion LoRA shape does not match this H3 model. Choose the matching full or pruned adapter.")
     if descriptor.get("native") and (descriptor.get("metadata", {}).get("target_format") == "ComfyUI generic LoRA" or descriptor.get("metadata", {}).get("converted_layout") == "comfyui_minimax_h3"):
         import nodes as comfy_nodes
 
@@ -1501,6 +1513,10 @@ def _accelerate(model, shotplan: dict[str, Any]):
         # Kijai's loader already applies the released model's Sage policy.
         # Do not stack IAMCCS attention patches, cache approximations or LoRAs.
         return model, "Fused Fast H3 | Kijai Sage auto (isolated; no LoRA/cache stacking)"
+    if mode == ANYFLOW2_PROFILE:
+        return _apply_h3_sage_or_exact_low_vram(model, "NVIDIA AnyFlow 2.0 / exact memory policy")
+    if mode in TURBO_FUSION_STEPS:
+        return _apply_h3_sage_or_exact_low_vram(model, "LightX2V Turbo Fusion / exact memory policy")
     if mode == "pika_h3_flex_6step":
         return _apply_h3_sage_or_exact_low_vram(model, "Pika Flex six-NFE / exact memory policy")
     if mode == "fasth3_dense_6step":
@@ -3263,7 +3279,7 @@ class IAMCCS_MiniMaxH3GenerationBackendV2:
         if turbo_enabled:
             validate_speed_asset(describe_asset(turbo_lora_name, folder_paths.get_full_path("loras", turbo_lora_name)),
                                  _effective_task(cine_linx, chunk))
-        if turbo_enabled:
+        if turbo_enabled and shotplan.get("acceleration") not in TURBO_FUSION_STEPS:
             turbo_mode = str(turbo.get("mode", "off") or "off").lower()
             minimum_steps = 6 if turbo_mode == "ckpt500_6_8" else 8
             if int(steps) < minimum_steps:
@@ -3281,6 +3297,16 @@ class IAMCCS_MiniMaxH3GenerationBackendV2:
                 if not speed_path:
                     raise ValueError(f"H3 {role}: missing adapter '{speed_name}'.")
                 validate_speed_asset(describe_asset(speed_name, speed_path), _effective_task(cine_linx, chunk), role)
+        anyflow = shotplan.get("anyflow2") if shotplan.get("acceleration") == ANYFLOW2_PROFILE else None
+        if shotplan.get("acceleration") == ANYFLOW2_PROFILE:
+            task = _effective_task(cine_linx, chunk)
+            name = str((anyflow or {}).get("lora_name", ""))
+            match = ANYFLOW2_NAME.search(name)
+            if not match or match[1].lower() != task or (anyflow or {}).get("task") != task:
+                raise ValueError("AnyFlow 2.0 needs the corresponding T2VA or Ref2VA LoRA and interval schedule.")
+            if not folder_paths.get_full_path("loras", name):
+                raise ValueError(f"AnyFlow 2.0 LoRA missing: {name}")
+            model = _node_class("AnyFlow2LoraLoader")().load(model, name, 1.0)[0]
         model, pika_report = apply_pika_adapter(model, shotplan, _effective_task(cine_linx, chunk))
         turbo_model, turbo_report = _apply_turbo_lora(model, shotplan)
         fasth3_model, fasth3_report = _apply_fasth3_dense_lora(turbo_model, shotplan)
@@ -3326,7 +3352,11 @@ class IAMCCS_MiniMaxH3GenerationBackendV2:
         noise = RandomNoise.execute(noise_seed=actual_seed)[0]
         guider = BasicGuider.execute(model=active_model, conditioning=positive)[0]
         sampler_report = str(sampler_name)
-        if pika_active(shotplan):
+        if anyflow:
+            sampler = KSamplerSelect.execute(sampler_name="euler")[0]
+            sigmas = _node_class("AnyFlow2Sigmas")().sigmas(4, anyflow["task"])[0]
+            sampler_report = f"NVIDIA AnyFlow 2.0 {anyflow['task'].upper()} | Euler · 4 intervals · {anyflow['lora_name']}"
+        elif pika_active(shotplan):
             sampler = pika_sampler if pika_sampler is not None else KSamplerSelect.execute(sampler_name="lcm")[0]
             sigmas = pika_sigmas if pika_sigmas is not None else ManualSigmas.execute(sigmas=PIKA_SIGMAS)[0]
             sampler_report = pika_report

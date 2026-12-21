@@ -10,6 +10,40 @@ import struct
 from pathlib import Path
 
 
+TURBO_FUSION_STEPS = {"turbo_fusion_4step": 4, "turbo_fusion_8step": 8}
+TURBO_FUSION_NAME = re.compile(
+    r"(?:^|[/\\])minimax_h3_ref2v_turbo_fusion_([48])step_v[0-9.]+"
+    r"(?:_lite_r32)?(?:_pruned)?_comfyui\.safetensors$", re.IGNORECASE,
+)
+TURBO_FUSION_SOURCE = "https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion"
+ANYFLOW2_PROFILE = "anyflow2_4step"
+ANYFLOW2_SOURCE = "https://github.com/NVlabs/AnyFlow/tree/anyflow2-comfyui"
+ANYFLOW2_NAME = re.compile(r"(?:^|[/\\])AnyFlow2-H3-(T2VA|Ref2VA)-33B-4step\.pt$", re.IGNORECASE)
+
+
+def anyflow2_assets(names, get_path, node_classes):
+    assets = {"t2va": [], "ref2va": []}
+    if not {"AnyFlow2LoraLoader", "AnyFlow2Sigmas"} <= node_classes.keys():
+        return assets
+    for name in sorted(names):
+        match = ANYFLOW2_NAME.search(name)
+        if match and get_path("loras", name):
+            assets[match[1].lower()].append(name)
+    return assets
+
+
+def turbo_fusion_assets(names, get_path):
+    assets = {profile: [] for profile in TURBO_FUSION_STEPS}
+    for name in sorted(names, key=lambda value: ("lite" not in value.lower(), value.lower())):
+        match = TURBO_FUSION_NAME.search(name)
+        if not match:
+            continue
+        path = get_path("loras", name)
+        if path and describe_asset(name, path).get("turbo_fusion_steps") == int(match[1]):
+            assets[f"turbo_fusion_{match[1]}step"].append(name)
+    return assets
+
+
 def task_family(task):
     task = str(task).lower()
     if task in {"v2va_controlnet", "controlnet_v2v", "h3_fun_controlnet"}:
@@ -114,10 +148,17 @@ def describe_asset(name, path):
             and result.get("bytes") == 1956193000):
         declared = "ref2va"
         result["metadata_family_correction"] = "Comfy-Org Ref2V v0.1 verified release"
+    # The published Ref2V Fusion conversion stamps FL2VA as the converter base.
+    fusion = TURBO_FUSION_NAME.search(str(name))
+    if (fusion and result["native"] and meta.get("target_format") == "ComfyUI generic LoRA"
+            and meta.get("source_format") == "Diffusers PEFT LoRA" and meta.get("qkv_fusion")):
+        if declared in {"", "ref2va"} or meta.get("base_model") == "Comfy-Org/MiniMax-H3 minimax_h3_fl2va_bf16.safetensors":
+            declared = "ref2va"
+            result["turbo_fusion_steps"] = int(fusion[1])
     result["conflict"] = bool(declared and result["family"] and declared != result["family"])
     result["family"] = declared or result["family"]
     lower = name.lower()
-    if any(token in lower for token in ("cinema", "360", "studio1939", "mystic", "vbvr")):
+    if not result.get("turbo_fusion_steps") and any(token in lower for token in ("cinema", "360", "studio1939", "mystic", "vbvr")):
         result["role"] = "style"
     elif result["pdd"]:
         result.update(role="pdd", recipe="pdd_8")

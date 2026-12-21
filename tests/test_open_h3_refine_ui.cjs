@@ -11,7 +11,7 @@ const context = vm.createContext({node,widget,setValue:(n,key,value)=>{const w=w
 const constants = source.slice(source.indexOf('const NODE_TYPE ='), source.indexOf('const widget ='));
 const gate = source.slice(source.indexOf('function branchGate('), source.indexOf('function modeAvailability('));
 const recipes = source.slice(source.indexOf('function applyRecipe('), source.indexOf('const FACE_REFINE_PRESET_HELP'));
-vm.runInContext(constants + gate + recipes + 'globalThis.apply=applyRecipe;globalThis.layout=FUNCTIONAL_LAYOUT;globalThis.groups=GROUPS;',context);
+vm.runInContext(constants + source.slice(source.indexOf('const ANYFLOW2_PROFILE'), source.indexOf('function speedPresetCanonicalValues(')) + gate + recipes + 'globalThis.apply=applyRecipe;globalThis.layout=FUNCTIONAL_LAYOUT;globalThis.groups=GROUPS;',context);
 assert.equal(context.apply(node,'open-h3-refine'),true);
 assert.equal(widget(node,'h3_open_refine_enabled').value,true);
 assert.equal(widget(node,'upscale_enabled').value,false);

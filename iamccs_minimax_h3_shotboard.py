@@ -23,7 +23,9 @@ import torch
 from PIL import Image, ImageOps
 
 import folder_paths
-from .iamccs_h3_advisor import describe_asset, recipes, validate_settings
+from .iamccs_h3_advisor import (ANYFLOW2_NAME, ANYFLOW2_PROFILE, ANYFLOW2_SOURCE, TURBO_FUSION_STEPS,
+                              TURBO_FUSION_SOURCE, TURBO_FUSION_NAME, anyflow2_assets, describe_asset,
+                              recipes, turbo_fusion_assets, validate_settings)
 from .iamccs_h3_lora_catalog import is_native_pdd_candidate
 from .iamccs_h3_face_swap import settings_schema as face_swap_schema, face_swap_settings, validate_plan as validate_face_swap_plan
 from .iamccs_h3_graytracking import settings_schema as graytracking_schema, configuration as graytracking_configuration
@@ -93,6 +95,16 @@ def _speed_preset_contract(
     book = recipes()
     mode = str(acceleration or "native").strip().lower()
     recipe_id = None
+    if mode == ANYFLOW2_PROFILE:
+        return {"id": mode, "source": ANYFLOW2_SOURCE, "values": {
+            "steps": 4, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+            "shift_video": 12.0, "shift_audio": 3.0,
+        }}
+    if mode in TURBO_FUSION_STEPS:
+        return {"id": mode, "source": TURBO_FUSION_SOURCE, "values": {
+            "steps": TURBO_FUSION_STEPS[mode], "sampler_name": "euler", "scheduler": "simple",
+            "denoise": 1.0, "shift_video": 12.0, "shift_audio": 3.0, "turbo_strength": 1.0,
+        }}
     if mode == PIKA_PROFILE:
         return {"id": PIKA_PROFILE, "values": dict(PIKA_VALUES)}
     if mode in {"pdd_native_8step", "iamccs_progressive_pdd_2stage"}:
@@ -3146,7 +3158,7 @@ class IAMCCS_MiniMaxH3ShotPlanner:
                 "acceleration": ([
                     "low_vram_auto", "native", "h3_sage", "h3_sla", "sol_low_vram", "sol_adaptive_safe",
                     "sol_adaptive_balanced", "adaptive_safe", "spectrum", "sage_spectrum",
-                    "auto_3060", "sage", "sage_sol", "comfy_kitchen", "h3_exact", "pdd_native_8step", "fasth3_dense_6step", "pika_h3_flex_6step", "matlowai_fused_turbo_manual_sigma",
+                    "auto_3060", "sage", "sage_sol", "comfy_kitchen", "h3_exact", "pdd_native_8step", "fasth3_dense_6step", "pika_h3_flex_6step", "turbo_fusion_4step", "turbo_fusion_8step", "anyflow2_4step", "matlowai_fused_turbo_manual_sigma",
                     "iamccs_progressive_2stage", "iamccs_progressive_3stage", "iamccs_progressive_pdd_2stage",
                 ], {"default": default_acceleration}),
                 "ref_image_size": (["match", "max"], {"default": "match"}),
@@ -3881,6 +3893,41 @@ class IAMCCS_MiniMaxH3ShotPlanner:
         face_detailer_min_coverage = max(0.0, min(1.0, _finite_float(saved_settings.get("face_detailer_min_coverage", 0.10), 0.10, 0.0, 1.0)))
 
         requested_turbo_mode = str(turbo_mode or "off")
+        fusion_profile = str(acceleration or "").lower()
+        fusion_steps = TURBO_FUSION_STEPS.get(fusion_profile)
+        anyflow_lora = ""
+        if fusion_profile == ANYFLOW2_PROFILE:
+            if requested_task_key not in {"t2va", "ref2va"}:
+                raise ValueError("NVIDIA AnyFlow 2.0 requires the H3 T2VA or Ref2VA task.")
+            import nodes as comfy_nodes
+
+            installed = anyflow2_assets(folder_paths.get_filename_list("loras"), folder_paths.get_full_path,
+                                        comfy_nodes.NODE_CLASS_MAPPINGS)[requested_task_key]
+            if not installed:
+                raise ValueError(f"NVIDIA AnyFlow 2.0: install both ComfyUI nodes and the matching {requested_task_key.upper()} 4-step LoRA.")
+            if ANYFLOW2_NAME.search(str(turbo_lora_name or "")) and turbo_lora_name not in installed:
+                raise ValueError(f"Select the {requested_task_key.upper()} AnyFlow 2.0 adapter for this task.")
+            anyflow_lora = turbo_lora_name if turbo_lora_name in installed else installed[0]
+            requested_turbo_mode = "off"
+            saved_settings["h3_omni_enabled"] = False
+            saved_settings["h3_veda_enabled"] = False
+            if secondary_lora_enabled and re.search(r"(?:anyflow|turbo|pika.*flex)", str(secondary_lora_name), re.IGNORECASE):
+                raise ValueError("AnyFlow 2.0 uses its own four-step model and schedule. Remove the additional speed LoRA.")
+        if fusion_steps:
+            if requested_task_key != "ref2va":
+                raise ValueError("LightX2V Turbo Fusion requires the H3 Ref2VA task.")
+            if saved_settings.get("h3_omni_enabled"):
+                raise ValueError("Disable FastH3 Omni before using LightX2V Turbo Fusion.")
+            installed = turbo_fusion_assets(folder_paths.get_filename_list("loras"), folder_paths.get_full_path)[fusion_profile]
+            if not installed:
+                raise ValueError(f"Install the LightX2V Turbo Fusion {fusion_steps}-step ComfyUI LoRA before queuing.")
+            if TURBO_FUSION_NAME.search(str(turbo_lora_name or "")) and turbo_lora_name not in installed:
+                raise ValueError(f"Select an installed Turbo Fusion {fusion_steps}-step ComfyUI LoRA.")
+            turbo_lora_name = turbo_lora_name if turbo_lora_name in installed else installed[0]
+            requested_turbo_mode = "early_8_10"
+            turbo_sampler_mode = "stock"
+            if secondary_lora_enabled and re.search(r"(?:anyflow|turbo|pika.*flex)", str(secondary_lora_name), re.IGNORECASE):
+                raise ValueError("Turbo Fusion already contains its acceleration adapters. Remove the additional speed LoRA.")
         validate_settings({"task_mode": task_mode, "turbo_mode": requested_turbo_mode,
                            "turbo_lora_name": turbo_lora_name, "pdd_lora_name": pdd_lora_name,
                            "acceleration": acceleration, "audio_mode": audio_mode,
@@ -3931,6 +3978,11 @@ class IAMCCS_MiniMaxH3ShotPlanner:
             compiled_task_mode = "longvid_guides"
         elif extended_selected_engine is not None:
             compiled_task_mode = "fl2va_extended_av"
+        if compiled_task_mode != requested_task_key:
+            if anyflow_lora:
+                raise ValueError("The selected extension changes the AnyFlow task. Use a native T2VA or Ref2VA take.")
+            if fusion_steps:
+                raise ValueError("The selected extension changes the Turbo Fusion task. Use a native Ref2VA take.")
         extended_av_root_task = "ref2va" if requested_task_key.startswith("ref2va") else "t2va"
         if extended_selected_engine is not None:
             # For a board opened with Picture 1, Extended AV MUST begin with
@@ -4805,6 +4857,8 @@ class IAMCCS_MiniMaxH3ShotPlanner:
         }
         plan["open_h3_refine"] = open_h3_refine_configuration(saved_settings)
         plan["final_finish"] = final_finish_configuration(saved_settings)
+        if anyflow_lora:
+            plan["anyflow2"] = {"lora_name": anyflow_lora, "task": requested_task_key}
         configure_omni(plan, saved_settings)
         configure_pika(plan, saved_settings)
         configure_video_decoder(plan, saved_settings, folder_paths.get_filename_list("vae"))
@@ -4906,7 +4960,7 @@ class IAMCCS_MiniMaxH3ShotPlanner:
             warnings.append(
                 f"Active Turbo LoRA declares an exact 3-step schedule; sampling steps compiled from {requested_steps} to 3"
             )
-        elif effective_turbo_mode == "early_8_10" and not 8 <= effective_steps <= 10:
+        elif not fusion_steps and effective_turbo_mode == "early_8_10" and not 8 <= effective_steps <= 10:
             warnings.append("Early/non-ckpt500 Turbo is normally used at 8-10 steps")
         if effective_turbo_mode == "ckpt500_6_8" and not 6 <= effective_steps <= 8:
             warnings.append("Turbo ckpt500 is normally used at 6-8 steps")
@@ -7333,6 +7387,12 @@ class IAMCCS_ShotboardH3Settings:
         from .iamccs_h3_advisor import recipes
         import nodes as comfy_nodes
         required["turbo_lora_name"][1]["iamccs_h3_recipes"] = recipes()
+        required["acceleration"][1]["iamccs_turbo_fusion_assets"] = turbo_fusion_assets(
+            required["turbo_lora_name"][0], folder_paths.get_full_path,
+        )
+        required["acceleration"][1]["iamccs_anyflow2_assets"] = anyflow2_assets(
+            required["turbo_lora_name"][0], folder_paths.get_full_path, comfy_nodes.NODE_CLASS_MAPPINGS,
+        )
         required["turbo_lora_name"][1]["iamccs_sla_available"] = "H3SLAAttention" in comfy_nodes.NODE_CLASS_MAPPINGS
         extended_av_optional = {}
         for name in _H3_EXTENDED_AV_SETTINGS_NODE_FIELDS:

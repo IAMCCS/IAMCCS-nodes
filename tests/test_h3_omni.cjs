@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.join(__dirname, '../web/iamccs_h3_settings_p
 const recipe = source.slice(source.indexOf('function applyRecipe('), source.indexOf('const FACE_REFINE_PRESET_HELP'));
 const reset = source.slice(source.indexOf('function resetAcceleration('), source.indexOf('function selectedAcceleration('));
 const values = {turbo_mode:'early_8_10',turbo_lora_name:'old',pdd_lora_name:'old',h3_veda_enabled:true};
-vm.runInNewContext(reset + recipe + 'applyRecipe(node, "omni")', {
+vm.runInNewContext(source.slice(source.indexOf('const ANYFLOW2_PROFILE'), source.indexOf('function speedPresetCanonicalValues(')) + reset + recipe + 'applyRecipe(node, "omni")', {
   node:{id:1}, shotboardMode:()=> 'ref2va', modeFamily:()=> 'ref2',
   setValue:(_,key,value)=> {values[key]=value;}, document:{dispatchEvent:()=>{}},
   CustomEvent:class {},

@@ -1,3 +1,10 @@
+## 1.5.11 — 2026-12-21 — H3 Settings Pro accelerators
+
+- Added NVIDIA AnyFlow 2.0 with its four-step schedule for T2VA and Ref2VA.
+- Added LightX2V Turbo Fusion presets for four-step and eight-step Ref2VA.
+- Mode Assistant lists presets for the active mode and installed adapters. Settings Pro limits the LoRA menu to matching files.
+- Removed obsolete web smoke-test files and a broken editorial link from the standalone PostCorrect editor.
+
 ## 1.5.10 — 2026-12-15 — FrameDesigner Easy V3
 
 - Added Create and single-image Edit for Ideogram 4.6 with optional Magic Prompt.

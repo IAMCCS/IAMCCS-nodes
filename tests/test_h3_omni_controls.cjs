@@ -37,7 +37,7 @@ context.parent=new Element();
 vm.runInContext('addRecipe(parent,"Turbo 4","turbo:model",true,false,()=>{throw Error("Disabled action ran")})',context);
 assert.equal(context.parent.children[0].disabled,true);
 context.parent.children[0].onclick();
-vm.runInContext(slice(ui,'  function makeControl(','  function warnings('),context);
+vm.runInContext(slice(ui,'const ANYFLOW2_PROFILE','function speedPresetCanonicalValues(') + slice(ui,'  function makeControl(','  function warnings('),context);
 const field=vm.runInContext('makeControl("steps")',context);
 assert.equal(field.children[1].disabled,true);
 console.log('PASS: actual recipe button and sampling input render disabled');

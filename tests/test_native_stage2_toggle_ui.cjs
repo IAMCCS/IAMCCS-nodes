@@ -21,7 +21,7 @@ const context = {
   refresh: () => { refreshes++; }, OPEN_H3_REFINE_FIELDS: [],
 };
 vm.createContext(context);
-vm.runInContext(source.slice(source.indexOf('  function makeControl('), source.indexOf('  function warnings(')), context);
+vm.runInContext(source.slice(source.indexOf('const ANYFLOW2_PROFILE'), source.indexOf('function speedPresetCanonicalValues(')) + source.slice(source.indexOf('  function makeControl('), source.indexOf('  function warnings(')), context);
 const box = context.makeControl(field), checkbox = box.children.find(c => c.type === 'checkbox');
 assert.strictEqual(box.children[0].textContent, 'Native Stage-2 Windows · Experimental');
 assert.strictEqual(checkbox.checked, false);
