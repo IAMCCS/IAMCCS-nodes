@@ -20,6 +20,7 @@ import torch
 from .iamccs_supernodes_linx import SUPERNODE_LINX_TYPE, build_stage_linx_payload
 from .iamccs_minimax_h3_shotboard_core import build_shotplan, plan_json
 from .iamccs_h3_omni import configure as configure_omni
+from .iamccs_3dref2va_prompt import prepare_media as prepare_3d_media, uploaded_guide
 
 
 CATEGORY = "IAMCCS/MiniMax H3"
@@ -438,7 +439,16 @@ class IAMCCS_CineInfoH3:
 
     def check_lazy_status(self, cine_linx, active_mode_only=False, **kwargs):
         environment = cine_linx.get("resources", {}).get("iamccs_h3_edit_environment") if isinstance(cine_linx, dict) else None
+        three = cine_linx.get("resources", {}).get("iamccs_h3_3dref2va") if isinstance(cine_linx, dict) else None
+        skip = set()
+        if isinstance(three, dict) and _h3_plan(cine_linx).get("task_mode") == "ref2va":
+            skip.update(f"reference_image_{i+1}" for i, _ in enumerate(three.get("files") or []))
+            if uploaded_guide(three):
+                skip.update(("reference_video", "reference_video_audio"))
+            if not three.get("guide_audio"):
+                skip.add("reference_video_audio")
         return [name for name in self._media_inputs(cine_linx, active_mode_only)
+                if name not in skip
                 if not (name == "reference_image_2" and environment)
                 if name in kwargs and kwargs[name] is None]
 
@@ -521,6 +531,19 @@ class IAMCCS_CineInfoH3:
             reference_audio_role = shotplan.get("reference_audio_role", reference_audio_role)
         images = [reference_image_1, reference_image_2, reference_image_3, reference_image_4]
         roles = [reference_role_1, reference_role_2, reference_role_3, reference_role_4]
+        three = cine_linx.get("resources", {}).get("iamccs_h3_3dref2va") if isinstance(cine_linx, dict) else None
+        if isinstance(three, dict):
+            from .iamccs_h3_reference_image import _decode_visual, _load_visual_path
+            from .iamccs_h3_edit_media import load_edit_video
+            def load_picture(item):
+                picture = _decode_visual(item)
+                return _load_visual_path(item) if picture is None else picture
+            images, roles, reference_video, reference_video_audio = prepare_3d_media(
+                three, shotplan, task_override, images, roles, reference_video,
+                reference_video_audio, torch.is_tensor, load_picture, load_edit_video)
+            reference_image_1, reference_image_2, reference_image_3, reference_image_4 = images
+            reference_video_role = "motion_camera"
+
         image_items = []
         for index, (image, role) in enumerate(zip(images, roles), start=1):
             image_items.append({

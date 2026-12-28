@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { THREE_D_MODE, THREE_D_LEGACY, THREE_D_METHODS, FACE_COUNTS, threeDMethod, isFaceMotion, threeDFields, normalizeThreeD, switchThreeD, composeThreeD, validateThreeD, threeDExample } from "./iamccs_3dref2va_prompt.js";
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { beginAiBusy, createModeHelper } from "./iamccs_h3_authoring_helpers.js";
@@ -44,6 +45,7 @@ const isEditMode = mode => ["v2va_face_swap_lora","ref2va_vfx_edit"].includes(mo
 const swapcharSignature = (project, files) => JSON.stringify([project.request||"",project.swapchar_variant||"identity",project.edit_video||null,project.edit_backend_video||null,project.edit_backend_images||[],project.edit_video_source||"auto",files.slice(0,2).map(f=>[f.path||"",f.file?.size||f.size||0,f.file?.lastModified||f.last_modified||0])]);
 
 const MODE_META = {
+    "3dref2va": {label:"3DREF2VA",subtitle:"PLASMA / 3D spatial, facial and hybrid motion guides · native REF2VA",sections:threeDFields({})},
     graytracking_reference: {
         label: "GrayTracking Reference", subtitle: "SAM gray guide · optional moving markers · REF2VA / CharSwap",
         sections: [
@@ -444,7 +446,7 @@ function safeProject(raw) {
     const conditioningPolicy = savedPolicy === "evolving" ? "evolving"
         : savedPolicy === "continuous" && (sourceVersion >= 7 || parsed.conditioning_mode_explicit === true) ? "continuous"
         : "default";
-    return {
+    return normalizeThreeD({
         schema: "iamccs.minimax_h3.prompter_project",
         schema_version: 7,
         project_name: cleanName,
@@ -485,7 +487,7 @@ function safeProject(raw) {
         local_prompts: stockProjectName ? [] : (Array.isArray(parsed.local_prompts) ? parsed.local_prompts.map(row => ({...row})) : []),
         authority_map: parsed.authority_map && typeof parsed.authority_map === "object" ? { ...parsed.authority_map } : {},
         sections,
-    };
+    }, parsed);
 }
 
 const LEGACY_UMBRELLA_DEMO = `0-5 seconds: the woman walks steadily through the city, looking ahead.
@@ -866,7 +868,7 @@ function requestTargetKeys(project) {
         return project.task_mode === "t2va" ? ["scene", "light_and_image", "camera", "shot_list", "non_diegetic_music"]
             : ["boundary_frames", "reference_use", "identity_continuity_locks", "light_and_image", "camera", "action", "shot_list", "non_diegetic_music"];
     }
-    return MODE_META[project.task_mode].sections.map(([key]) => key);
+    return (project.task_mode === "3dref2va" ? threeDFields(project) : MODE_META[project.task_mode].sections).map(([key]) => key);
 }
 
 function generatedGlobalPrompt(project) {
@@ -902,6 +904,7 @@ function omniRequestDirection(project) {
 }
 function composePrompt(project) {
     const mode = canonicalMode(project.task_mode);
+    if (mode === THREE_D_MODE) return composeThreeD(project);
     const value = (key) => String(project.sections?.[key] || "").trim();
     if (!MODE_META[mode].sections.some(([key]) => value(key))) return "";
     if (mode === "v2va_face_swap_lora") return value("swap_prompt");
@@ -1082,10 +1085,12 @@ function mountPrompter(node) {
     const snapshotProject = (reason = "manual edit") => {
         node.properties.iamccs_prompter_previous = JSON.stringify({ ...project, _snapshot_reason: reason });
     };
-    project.task_mode = canonicalMode(widget(node, "task_mode")?.value || project.task_mode);
+    project.task_mode = project.task_mode === THREE_D_MODE ? THREE_D_MODE : canonicalMode(widget(node, "task_mode")?.value || project.task_mode);
+    if (project.task_mode === THREE_D_MODE) normalizeThreeD(project);
     project.injection_target = String(widget(node, "injection_target")?.value || project.injection_target);
     project.writing_mode = String(widget(node, "writing_mode")?.value || project.writing_mode);
     project.merge_policy = String(widget(node, "merge_policy")?.value || project.merge_policy);
+    if(project.task_mode===THREE_D_MODE){project.injection_target="global";project.extended_conditioning_policy="default";project.merge_policy="replace";}
     if (project.task_mode === "v2va_face_swap_lora") {
         project.request ||= SWAPCHAR_REQUEST;
         project.sections.swap_prompt ||= SWAPCHAR_PROMPT;
@@ -1183,7 +1188,7 @@ function mountPrompter(node) {
         fl2va_extended_av:"Long Take Continuous · Image", t2va_continuous:"T2VA Continuous",
         fl2va_stable:"FLF · Keyframe-to-Keyframe", fl2va_continuous:"FL2VA · Keyframe Chain + Native AV",
         fl2va:"FLF / FL2VA Keyframe Chain", i2va:"I2VA · Opening Image", t2va:"T2VA · Text",
-        ref2va:"REF2VA · References", omni:"REF2VA · References", reference_image:"Image Generator · References", graytracking_reference:"REF2VA / Subject Swap · SAM motion guide",
+        "3dref2va":"REF2VA · Video motion_camera + identity/style references", ref2va:"REF2VA · References", omni:"REF2VA · References", reference_image:"Image Generator · References", graytracking_reference:"REF2VA / Subject Swap · SAM motion guide",
         v2va_face_swap_lora:"Subject Swap · LoRA", ref2va_vfx_edit:"REF2VA · VFX Edit",
         multi_shot_lipsync:"Long Multi-Shot · FL2VA",
     })[key];
@@ -1661,7 +1666,8 @@ function mountPrompter(node) {
 
     const commit = () => {
         project.project_name = nameInput.value.trim() || "Untitled H3 Prompt";
-        project.merge_policy = policy.value;
+        project.merge_policy = project.task_mode === THREE_D_MODE ? "replace" : policy.value;
+        if(project.task_mode===THREE_D_MODE)project.injection_target="global";
         project.ai_direction = aiDirection.value;
         project.ai_scope = aiScope.value || "active_field";
         project.visual_story_relationship = visualRelationship.value;
@@ -1851,9 +1857,10 @@ function mountPrompter(node) {
                 })[value]; role.appendChild(option);
             });
             role.value = project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition")
+                : project.task_mode === THREE_D_MODE ? (isFaceMotion(project.three_d_method) ? "identity" : String(roles[slot] || (index === 0 ? "identity" : "composition")))
                 : project.task_mode === "graytracking_reference" ? String(roles[slot] || (index === 0 ? "identity" : index === 1 ? "composition" : "reference"))
                 : String(roles[slot] || ((project.omni_preset || project.task_mode === "reference_image") ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference"));
-            role.disabled = project.task_mode === "v2va_face_swap_lora";
+            role.disabled = project.task_mode === "v2va_face_swap_lora" || (project.task_mode===THREE_D_MODE&&isFaceMotion(project.three_d_method));
             role.onchange = () => { visualRolesForTarget()[slot] = role.value; commit(); };
             meta.appendChild(role);
             const remove = button("×", "iamccs-pr-ai-remove");
@@ -1888,7 +1895,7 @@ function mountPrompter(node) {
         return Promise.all(files.map(async (item, index) => ({
             slot: index + 1,
             name: item.file.name,
-            role: project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition") : project.task_mode === "graytracking_reference" ? String(roles[String(index + 1)] || (index === 0 ? "identity" : index === 1 ? "composition" : "reference")) : project.task_mode === "reference_image" ? "reference" : String(roles[String(index + 1)] || (project.omni_preset ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference")),
+            role: project.task_mode === "v2va_face_swap_lora" ? (index === 0 ? "identity" : "composition") : project.task_mode === "3dref2va" ? (isFaceMotion(project.three_d_method) ? "identity" : String(roles[String(index + 1)] || (index === 0 ? "identity" : "composition"))) : project.task_mode === "graytracking_reference" ? String(roles[String(index + 1)] || (index === 0 ? "identity" : index === 1 ? "composition" : "reference")) : project.task_mode === "reference_image" ? "reference" : String(roles[String(index + 1)] || (project.omni_preset ? "reference" : index === 0 ? "opening" : index === 1 ? "closing" : "reference")),
             mime_type: item.file.type || "image/png",
             data: await ensureImageData(item),
             path: item.path || "",
@@ -2066,7 +2073,7 @@ function mountPrompter(node) {
     const renderFinalLocals = () => {
         finalLocalCards.replaceChildren();
         const evolving = isLongTake(project) && project.extended_conditioning_policy === "evolving";
-        if (isLongTake(project) && !evolving) return;
+        if (project.task_mode===THREE_D_MODE || (isLongTake(project) && !evolving)) return;
         const rows = [];
         if (evolving && localPreview.value.trim()) {
             const duration = shotboardDuration();
@@ -2142,7 +2149,7 @@ function mountPrompter(node) {
     const renderPreview = () => {
         const isFl2va = canonicalMode(project.task_mode) === "fl2va";
         finalKicker.textContent = isFl2va ? "Final GLOBAL prompt · editable queue truth" : "Final prompt · editable queue truth";
-        const showLocals = project.extended_conditioning_policy !== "continuous"
+        const showLocals = project.task_mode !== THREE_D_MODE && project.extended_conditioning_policy !== "continuous"
             && (isFl2va || isLongTake(project) || project.local_prompts?.some(row => row.enabled !== false && row.prompt?.trim()));
         localFinalWrap.style.display = showLocals ? "flex" : "none";
         preview.value = effectiveGlobalPrompt(project);
@@ -2150,7 +2157,7 @@ function mountPrompter(node) {
         renderFinalLocals();
         showReviewState();
         refreshFinalStatus();
-        const fields = MODE_META[project.task_mode].sections;
+        const fields = (project.task_mode === "3dref2va" ? threeDFields(project) : MODE_META[project.task_mode].sections);
         const filled = fields.filter(([key]) => String(project.sections?.[key] || "").trim()).length;
         completePill.textContent = `${filled}/${fields.length} sections`;
         completePill.className = `iamccs-pr-pill ${filled === fields.length ? "ok" : "warn"}`;
@@ -2320,11 +2327,47 @@ function mountPrompter(node) {
                 "Marker style/depth controls are on IAMCCS_GrayTracker. The marker switch updates that node directly. Queue its connected video-preview output and inspect the guide before H3.")));
         return panel;
     };
+    const renderThreeD = () => {
+        normalizeThreeD(project);
+        const card=el("section","iamccs-pr-section");card.dataset.workspace="direction";card.style.cssText="padding:12px;border:1px solid #D7A74F";
+        card.append(el("strong","","3DREF2VA · PLASMA / SPATIAL & PERFORMANCE"));
+        const picker=el("select");picker.setAttribute("aria-label","3D guide method");picker.style.cssText="width:100%;margin:8px 0";
+        for(const [label,keys] of [["Spatial 3D",["spatial_3d","blocks_primitives","clay","textured"]],["Facial 3D · GNM",["facial_3d_gnm","multi_face_gnm"]],["Hybrid · Experimental",["hybrid_3d_gnm"]]]){
+            const group=el("optgroup");group.label=label;for(const m of keys)group.append(new Option(THREE_D_METHODS[m][0],m));picker.append(group);
+        }
+        picker.value=threeDMethod(project.three_d_method);
+        picker.onchange=()=>{snapshotProject("3D method switch");switchThreeD(project,picker.value);project.injection_target="global";project.merge_policy="replace";commit();renderControls();renderSections();renderPreview();};
+        card.append(picker,el("p","iamccs-pr-tip",THREE_D_METHODS[picker.value][1]));
+        const count=FACE_COUNTS[picker.value];
+        if(count){
+            card.append(el("p","iamccs-pr-tip",count===1?"GNM studio / one face / Face Motion adapter 512p. Picture 1 is identity.":"GNM per_person / two independent identities / Face Motion adapter 384p. Blue track → Picture 1; red track → Picture 2. Verify ordering in the actual guide."));
+            card.append(el("p","iamccs-pr-tip","Load the corresponding Face Motion LoRA in the existing R49 model route. The editor does not enable adapters automatically. Lip/complex expression transfer is approximate."));
+            const dialogue=el("textarea","iamccs-pr-text");dialogue.value=project.three_d_dialogue||"";dialogue.placeholder="Verified exact dialogue, one utterance per line (leave empty if unknown)";dialogue.style.minHeight="56px";dialogue.oninput=()=>{project.three_d_dialogue=dialogue.value;commit()};card.append(fieldLabel("Verified dialogue",dialogue));
+        }
+        const source=el("select");source.setAttribute("aria-label","3D video guide source");
+        for(const [v,l] of [["auto","AUTO · uploaded guide or connected backend"],["prompter","PROMPTER · uploaded guide"],["backend","BACKEND · connected Video 1"]])source.append(new Option(l,v));
+        source.value=project.edit_video_source||"auto";
+        source.onchange=()=>{project.edit_video_source=source.value;commit();renderSections();};
+        card.append(source);
+        const input=el("input");input.type="file";input.accept="video/mp4,video/webm,video/quicktime,.mkv,.avi";input.hidden=true;
+        const add=button("ADD 3D / GNM GUIDE"), remove=button("REMOVE UPLOADED GUIDE");add.onclick=()=>input.click();
+        input.onchange=async()=>{const file=input.files?.[0];if(!file)return;try{const path=await uploadVisualFile(file);project.edit_video={path,name:file.name,start_seconds:0,duration_seconds:0};project.edit_video_source="prompter";commit();renderSections()}catch(error){aiStatus.textContent=error.message;}};
+        remove.onclick=()=>{project.edit_video=null;project.edit_video_source="backend";commit();renderSections();};card.append(add,remove,input);
+        card.append(el("p","iamccs-pr-tip",project.edit_video?.path ? "Uploaded Video 1: "+project.edit_video.path : "Use the connected CineInfo Video 1 input when no guide is uploaded."));
+        if(project.edit_video?.path){
+            for(const [key,label] of [["start_seconds","Trim start (seconds)"],["duration_seconds","Trim duration (0 = remaining / take duration)"]]){const field=el("input");field.type="number";field.min="0";field.step="0.01";field.value=project.edit_video[key]||0;field.onchange=()=>{project.edit_video[key]=Math.max(0,Number(field.value)||0);commit()};card.append(fieldLabel(label,field));}
+            const video=el("video");video.controls=true;video.preload="metadata";video.src="/iamccs/prompter/edit-video/view?path="+encodeURIComponent(project.edit_video.path);video.style.cssText="width:100%;max-height:210px";card.append(video);
+        }
+        const audio=el("input");audio.type="checkbox";audio.checked=!!project.three_d_use_guide_audio;audio.onchange=()=>{project.three_d_use_guide_audio=audio.checked;commit()};const al=el("label",""," Use audio from uploaded guide (otherwise guide video is visual only)");al.prepend(audio);card.append(al);
+        card.append(el("p","iamccs-pr-tip","Settings PRO: choose native REF2VA. The guide owns motion/camera; Pictures own declared appearance. Inject writes GLOBAL only. No sampler, resolution, checkpoint or LoRA changes. For separate body/face video streams, use staged passes; Hybrid is experimental."));
+        return card;
+    };
     const renderSections = () => {
         center.replaceChildren();
         activePromptArea = null;
         activePromptKey = null;
         center.appendChild(tagDeck);
+        if (project.task_mode === THREE_D_MODE) center.appendChild(renderThreeD());
         if (project.task_mode === "graytracking_reference") center.appendChild(renderGraytracking());
         if (isEditMode(project.task_mode)) center.appendChild(renderEditMedia());
         if (project.omni_preset && project.task_mode === "ref2va") center.appendChild(renderOmniBindings());
@@ -2373,7 +2416,7 @@ function mountPrompter(node) {
         const extendedContinuous = isLongTake(project) && project.extended_conditioning_policy === "continuous";
         const requestAI = button(extendedEvolving ? "✦ REQUEST → GLOBAL + TIMED LOCALS" : extendedContinuous ? "✦ REQUEST → CONTINUOUS GLOBAL" : "✦ REQUEST → GLOBAL", "iamccs-pr-field-ai");
         const requestStory = button("✦ REQUEST → GLOBAL + LOCALS", "iamccs-pr-field-ai");
-        requestStory.style.display = imageMode || swapChar || extendedEvolving || extendedContinuous ? "none" : "";
+        requestStory.style.display = project.task_mode===THREE_D_MODE || imageMode || swapChar || extendedEvolving || extendedContinuous ? "none" : "";
         if (swapChar) requestAI.textContent = project.task_mode === "ref2va_vfx_edit" ? "✦ REQUEST → VFX EDIT PROMPT" : "✦ REQUEST → SWAPCHAR PROMPT";
         requestStory.onclick = async () => {
             if (!project.request.trim()) { aiStatus.textContent = "Write the global idea and numbered local prompt directions first."; return; }
@@ -2538,8 +2581,8 @@ function mountPrompter(node) {
         node._iamccsRequestStatusObserver.observe(aiStatus, {childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:["class"]});
         requestCard.append(requestStatus);
         center.append(requestCard);
-        if (!imageMode && !swapChar) center.appendChild(renderCameraBuilder());
-        const meta = MODE_META[project.task_mode];
+        if (project.task_mode!==THREE_D_MODE && !imageMode && !swapChar) center.appendChild(renderCameraBuilder());
+        const meta = project.task_mode===THREE_D_MODE ? {...MODE_META[project.task_mode],sections:threeDFields(project)} : MODE_META[project.task_mode];
         meta.sections.forEach(([key, label, tip], index) => {
             const card = el("section", "iamccs-pr-section");
             card.dataset.workspace = "structure";
@@ -2608,7 +2651,7 @@ function mountPrompter(node) {
         // Keep slot actions in their own production panel after the complete
         // GLOBAL document. This prevents LOCAL cards from splitting/reflowing
         // the global H3 section stack on narrower ComfyUI windows.
-        if (!imageMode && !swapChar) center.appendChild(renderLocalPrompts());
+        if (project.task_mode!==THREE_D_MODE && !imageMode && !swapChar) center.appendChild(renderLocalPrompts());
         modeButtons.forEach((item, key) => item.classList.toggle("active", key === currentModeKey()));
         omniButton.classList.toggle("active", project.omni_preset && project.task_mode === "ref2va");
         multitracksButton.classList.toggle("active", Boolean(project.multitracks_preset));
@@ -2625,7 +2668,7 @@ function mountPrompter(node) {
         const choices = [
             ["active_field", "Active prompt field"],
             ["all_filled", "All filled fields"],
-            ...MODE_META[project.task_mode].sections.map(([key, label]) => [key, `Section · ${label}`]),
+            ...(project.task_mode === "3dref2va" ? threeDFields(project) : MODE_META[project.task_mode].sections).map(([key, label]) => [key, `Section · ${label}`]),
         ];
         choices.forEach(([value, label]) => {
             const option = document.createElement("option"); option.value = value; option.textContent = label; aiScope.appendChild(option);
@@ -2636,7 +2679,8 @@ function mountPrompter(node) {
 
     const renderControls = () => {
         nameInput.value = project.project_name;
-        policy.value = project.merge_policy;
+        policy.value = project.task_mode===THREE_D_MODE?"replace":project.merge_policy;
+        policy.disabled = project.task_mode===THREE_D_MODE;
         headerMode.value = currentModeKey();
         headerMode.title = "H3 Settings PRO: " + (generationModeName(headerMode.value) || "Choose the matching generation route");
         const desiredExamples = project.task_mode === "fl2va"
@@ -2667,7 +2711,7 @@ function mountPrompter(node) {
             : project.task_mode === "multi_shot_lipsync"
                 ? "Load Long Multi-Shot Demo"
                 : "Load Example";
-        targetButtons.forEach((item, key) => item.classList.toggle("active", key === project.injection_target));
+        targetButtons.forEach((item, key) => { item.classList.toggle("active", key === project.injection_target); item.disabled=project.task_mode===THREE_D_MODE&&key!=="global"; });
         writingButtons.forEach((item, key) => item.classList.toggle("active", key === project.writing_mode));
         populateAIScope();
         aiDirection.value = String(project.ai_direction || "");
@@ -2687,6 +2731,14 @@ function mountPrompter(node) {
     const loadExample = (mode) => {
         snapshotProject("load example");
         project.task_mode = mode;
+        if(mode===THREE_D_MODE){
+            normalizeThreeD(project);
+            for(const [key,value] of Object.entries(threeDExample(project.three_d_method)))project.sections["three_d_"+key]=value;
+            project.three_d_dialogue="";project.final_prompt_override_enabled=false;project.final_prompt_override="";
+            project.injection_target="global";project.merge_policy="replace";
+            project.project_name="3DREF2VA · "+THREE_D_METHODS[project.three_d_method][0]+" example";
+            renderControls();renderSections();commit();return;
+        }
         if (mode === "fl2va" && project.extended_conditioning_policy === "evolving") {
             project.project_name = "Army Extended";
             project.request = EXTENDED_ARMY_REQUEST;
@@ -2779,10 +2831,12 @@ function mountPrompter(node) {
         if (node._iamccsPromptAiBusy) { aiStatus.textContent = "An AI rewrite is already running; wait for the spinner to finish."; return; }
         const requestMode = project.task_mode;
         const requestPolicy = project.extended_conditioning_policy;
+        const requestThreeDMethod = project.three_d_method;
+        const requestThreeDDialogue = project.three_d_dialogue;
         if (isEditMode(project.task_mode)) editMediaConfig();
         const swapSignature = swapcharSignature(project, aiVisualFiles);
         const allSections = Object.fromEntries(
-            MODE_META[project.task_mode].sections.map(([key]) => [key, String(project.sections?.[key] || "").trim()])
+            (project.task_mode === "3dref2va" ? threeDFields(project) : MODE_META[project.task_mode].sections).map(([key]) => [key, String(project.sections?.[key] || "").trim()])
         );
         let targetKeys = Array.isArray(directTargetKeys)
             ? directTargetKeys.filter((key) => Object.prototype.hasOwnProperty.call(allSections, key))
@@ -2865,6 +2919,7 @@ function mountPrompter(node) {
                     target_keys: targetKeys,
                     request_text: narrativeRequest,
                     graytracking_markers: project.task_mode === "graytracking_reference" ? graytrackingMarkers() : null,
+                    ...(requestMode==="3dref2va"?{three_d_method:requestThreeDMethod,three_d_dialogue:requestThreeDDialogue||""}:{}),
                     multitracks: {enabled:Boolean(project.multitracks_preset), lipsync:Boolean(project.multitracks_lipsync), transcript:project.multitracks_transcript || ""},
                     user_direction: project.task_mode === "graytracking_reference" ? `${graytrackingDirection()}\n${direction}` : project.omni_preset && project.task_mode === "ref2va" ? `${omniRequestDirection(project)}\n${direction}` : project.task_mode === "reference_image"
                         ? `${project.image_preset === "reference_sheet" ? "REFERENCE SHEET: one combined canvas containing every requested character and prop." : "SINGLE STATIC IMAGE."}\n${direction}` : direction,
@@ -2879,7 +2934,7 @@ function mountPrompter(node) {
             if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
             if (!targetKeys.some(key => String(data.sections?.[key] || "").trim()))
                 throw new Error("The model returned no H3 prompt fields. Choose another model and retry.");
-            if (project.task_mode !== requestMode || project.extended_conditioning_policy !== requestPolicy || (narrativeRequest !== null && project.request !== narrativeRequest) || targetKeys.some(key => String(project.sections?.[key] || "").trim() !== allSections[key]))
+            if (project.task_mode !== requestMode || project.extended_conditioning_policy !== requestPolicy || (requestMode==="3dref2va"&&(project.three_d_method!==requestThreeDMethod||project.three_d_dialogue!==requestThreeDDialogue)) || (narrativeRequest !== null && project.request !== narrativeRequest) || targetKeys.some(key => String(project.sections?.[key] || "").trim() !== allSections[key]))
                 throw new Error("The mode or target boxes changed while AI was working. Your edits were kept; request a new rewrite.");
             if (isEditMode(requestMode) && swapcharSignature(project, aiVisualFiles) !== swapSignature)
                 throw new Error("The SwapChar reference changed during AI analysis. Request a new rewrite.");
@@ -3063,6 +3118,12 @@ function mountPrompter(node) {
             project.conditioning_mode_explicit = true;
             project.omni_preset = false;
             project.task_mode = key;
+            if (key === THREE_D_MODE) {
+                if (!project.three_d_method) for (const [field] of threeDFields({})) project.sections[field] ??= "";
+                normalizeThreeD(project);
+                project.injection_target="global";project.extended_conditioning_policy="default";project.merge_policy="replace";
+                project.omni_preset=false;project.multitracks_preset=false;
+            }
             if (key === "graytracking_reference") {
                 project.injection_target = "global"; project.local_prompts = [];
                 const roles = visualRolesForTarget();
@@ -3104,7 +3165,8 @@ function mountPrompter(node) {
         const swapChar = isEditMode(project.task_mode);
         if (review()) return;
         const graytracking = project.task_mode === "graytracking_reference";
-        const continuousOnly = imageOnly || swapChar || graytracking || (isLongTake(project) && project.extended_conditioning_policy === "continuous");
+        const threeD = project.task_mode===THREE_D_MODE;
+        const continuousOnly = imageOnly || swapChar || graytracking || threeD || (isLongTake(project) && project.extended_conditioning_policy === "continuous");
         const evolving = isLongTake(project) && project.extended_conditioning_policy === "evolving";
         const requiredMode = isFl2va ? "fl2va_extended_av" : "t2va_continuous";
         const finalGlobalPrompt = effectiveGlobalPrompt(project).trim();
@@ -3147,6 +3209,21 @@ function mountPrompter(node) {
         }
         const shotboard = targets[0];
         try {
+            if(threeD){
+                validateThreeD(project,finalGlobalPrompt);
+                if(String(widget(shotboard,"task_mode")?.value||"")!=="ref2va")throw Error("3DREF2VA requires native REF2VA in H3 Settings PRO (not FL2VA or VFX).");
+                const settings=graytrackingSettings();
+                if(!settings||String(widget(settings,"task_mode")?.value||"")!=="ref2va")throw Error("Choose REF2VA in H3 Settings PRO.");
+                const count=FACE_COUNTS[threeDMethod(project.three_d_method)];
+                if(count&&aiVisualFiles.length&&aiVisualFiles.length!==count)throw Error("Face Motion requires exactly "+count+" identity Picture(s), in guide track order.");
+                if(aiVisualFiles.length>4)throw Error("Native R49 REF2VA accepts at most four Picture slots.");
+                if(project.edit_video_source==="prompter"&&!project.edit_video?.path)throw Error("Add the Prompter guide or select Backend.");
+                const roles=visualRolesForTarget();
+                if(aiVisualFiles.length)for(let i=0;i<4;i++){const role=count?"identity":String(roles[String(i+1)]||(i===0?"identity":"composition"));setWidget(settings,"reference_role_"+(i+1),i>=aiVisualFiles.length?"disabled":({identity:"subject_identity",composition:"composition",style:"style",reference:"subject_identity",ignore:"disabled"})[role]||"subject_identity");}
+                setWidget(settings,"reference_video_role","motion_camera");
+                if(widget(settings,"h3_edit_video_source")) setWidget(settings,"h3_edit_video_source",project.edit_video_source||"auto");
+                settings._iamccsSettingsProRefresh?.();
+            }
             if (graytracking) {
                 const expected = project.graytracking_engine === "charswap" ? "v2va_face_swap_lora" : "ref2va";
                 if (String(widget(shotboard, "task_mode")?.value || "") !== expected)
@@ -3216,7 +3293,7 @@ function mountPrompter(node) {
                 if (typeof shotboard._iamccsMiniMaxSetI2VHardCutSlots !== "function")
                     throw Error("Reload ComfyUI to enable ordered I2VA image-slot injection.");
                 shotboard._iamccsMiniMaxSetI2VHardCutSlots({paths:compactI2VPaths});
-            } else if (!swapChar && !project.omni_preset && uniqueVisualPaths.length) {
+            } else if (!threeD && !swapChar && !project.omni_preset && uniqueVisualPaths.length) {
                 setWidget(shotboard, "image_paths", JSON.stringify(uniqueVisualPaths));
             }
             if (imageOnly) {
@@ -3231,7 +3308,7 @@ function mountPrompter(node) {
             // EVOLVING keeps timed actions in its dedicated schedule.
             const queuePrompt = finalGlobalPrompt;
             const injectedResults = [];
-            if (isFl2va || imageOnly || swapChar || graytracking || isLongTake(project)) {
+            if (isFl2va || imageOnly || swapChar || graytracking || threeD || isLongTake(project)) {
                 if (queuePrompt) injectedResults.push(shotboard._iamccsMiniMaxInjectPrompt({
                     prompt:queuePrompt,target:"global",mergePolicy:project.merge_policy
                 }));
@@ -3375,7 +3452,7 @@ function mountPrompter(node) {
     clearBtn.onclick = () => {
         if (!confirm(`Clear all ${MODE_META[project.task_mode].label} boxes?`)) return;
         snapshotProject("clear mode");
-        MODE_META[project.task_mode].sections.forEach(([key]) => { project.sections[key] = ""; });
+        (project.task_mode === "3dref2va" ? threeDFields(project) : MODE_META[project.task_mode].sections).forEach(([key]) => { project.sections[key] = ""; });
         project.final_prompt_override_enabled = false;
         project.final_prompt_override = "";
         project.final_local_prompt_override_enabled = false;

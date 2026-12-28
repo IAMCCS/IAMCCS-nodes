@@ -35,7 +35,7 @@ class NativeQwenTests(unittest.TestCase):
 
     def test_every_prompter_mode_routes_to_native_without_http(self):
         frontend = (ROOT / "web" / "iamccs_prompter_ui.js").read_text(encoding="utf-8").split("const MODE_META =", 1)[1].split("const MODE_ALIASES", 1)[0]
-        self.assertEqual(set(re.findall(r"^    (\w+): \{", frontend, re.MULTILINE)), set(prompter.MODE_SECTIONS))
+        self.assertEqual({a or b for a,b in re.findall(r'^(?:    )(?:"([^"]+)"|(\w+)): \{', frontend, re.MULTILINE)}, set(prompter.MODE_SECTIONS))
         for mode, fields in prompter.MODE_SECTIONS.items():
             key = fields[0][0]
             text = "r34l1sm Replace the main person in <Video 1> with <Picture 1>." if mode == "v2va_face_swap_lora" else "A person walks slowly through a forest."
