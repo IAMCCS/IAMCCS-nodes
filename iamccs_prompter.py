@@ -10,6 +10,8 @@ use the workflow Qwen encoder through ClipProj or a user-selected API provider.
 
 from __future__ import annotations
 
+from .iamccs_3dref2va_prompt import (MODE as THREE_D_MODE, FACE as THREE_D_FACE, method_id as three_d_method_id, method_fields as three_d_fields, migrate as migrate_three_d, writer_contract as three_d_writer_contract, compile_prompt as compile_three_d, validate_caption as validate_three_d, resource_contract as three_d_resources)
+
 from .iamccs_h3_multitracks import prompt_context as multitracks_prompt_context
 
 import copy
@@ -66,6 +68,7 @@ def _normalise_task_mode(value: Any) -> str:
 
 
 MODE_SECTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "3dref2va": three_d_fields(),
     "graytracking_reference": tuple((key, key) for key in (
         "subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music")),
     "v2va_face_swap_lora": (("swap_prompt", "CHARACTER SWAP PROMPT"),),
@@ -320,7 +323,7 @@ def _safe_project(value: Any) -> dict[str, Any]:
     project["final_prompt_override"] = str(project.get("final_prompt_override") or "")
     project["final_local_prompt_override_enabled"] = bool(project.get("final_local_prompt_override_enabled"))
     project["final_local_prompt_override"] = str(project.get("final_local_prompt_override") or "")
-    return project
+    return migrate_three_d(project)
 
 
 def _parse_seconds_token(value: str) -> float:
@@ -718,6 +721,19 @@ def _compose_prompt(project: dict[str, Any], task_mode: str, writing_mode: str, 
     mode = _normalise_task_mode(task_mode or project.get("task_mode") or "t2va")
     if mode not in MODE_SECTIONS:
         mode = "t2va"
+    if mode == THREE_D_MODE:
+        p = migrate_three_d({**project, "task_mode": mode, "sections": dict(project.get("sections") or {})})
+        method = p["three_d_method"]
+        resolved = dict(p["sections"])
+        assisted = _parse_assistant_draft(assistant_draft) if writing_mode == "assistant_fill" else {}
+        fills = []
+        for key, label in three_d_fields(method):
+            if not str(resolved.get(key) or "").strip() and (assisted.get(key) or assisted.get(label)):
+                resolved[key] = assisted.get(key) or assisted.get(label)
+                fills.append(key)
+        return compile_three_d(method, resolved), {"task_mode": mode, "three_d_method": method, "local_prompt": "",
+            "included_sections": [k for k,_ in three_d_fields(method) if str(resolved.get(k) or "").strip()],
+            "missing_sections": [k for k,_ in three_d_fields(method) if not str(resolved.get(k) or "").strip()], "assistant_fills": fills}
     manual = project.get("sections") if isinstance(project.get("sections"), dict) else {}
     assisted = _parse_assistant_draft(assistant_draft) if writing_mode == "assistant_fill" else {}
     resolved: dict[str, str] = {}
@@ -956,10 +972,27 @@ def _assistant_instruction(
     images: Any = None,
     request_text: str | None = None,
     graytracking_markers: bool | None = None,
+    three_d_method: str | None = None,
+    three_d_dialogue: str = "",
 ) -> tuple[str, str]:
     mode = _normalise_task_mode(task_mode or "t2va")
     if mode not in MODE_SECTIONS:
         mode = "t2va"
+    if mode == THREE_D_MODE:
+        allowed = [k for k,_ in three_d_fields(three_d_method)]
+        selected = [str(k) for k in (target_keys or []) if str(k) in allowed] if isinstance(target_keys, list) else []
+        if not selected:
+            selected = [k for k in allowed if str(sections.get(k) or "").strip()]
+        if not selected:
+            raise ValueError("Select 3DREF2VA prompt fields before requesting the writer")
+        visuals = _normalise_ai_images(images)
+        return three_d_writer_contract(three_d_method, selected, three_d_dialogue), json.dumps({
+            "task_mode":mode,"method":three_d_method_id(three_d_method),"selected_sections":selected,
+            "request":request_text,"direction":user_direction,
+            "rough_sections": {k:str(sections.get(k) or "") for k in selected} if request_text is None else {},
+            "existing_context":{k:str(sections.get(k) or "") for k in allowed if k not in selected},
+            "visual_context":[{"slot":x["slot"],"name":x["name"],"role":x["role"]} for x in visuals],
+        }, ensure_ascii=False)
     allowed = [key for key, _label in MODE_SECTIONS[mode]]
     rough = {key: str(sections.get(key, "") or "").strip() for key in allowed}
     filled = {key: value for key, value in rough.items() if value}
@@ -1452,6 +1485,8 @@ def rewrite_sections_with_ai(
     request_text: str | None = None,
     multitracks: Any = None,
     graytracking_markers: bool | None = None,
+    three_d_method: str | None = None,
+    three_d_dialogue: str = "",
 ) -> tuple[dict[str, str], dict[str, Any]]:
     multi_context = multitracks_prompt_context(multitracks, task_mode)
     if multi_context:
@@ -1488,7 +1523,7 @@ def rewrite_sections_with_ai(
     timeline_key = "shot_list" if mode_name == "t2va" else "action"
     acting_field = {
         "t2va": "acting", "i2va": "acting", "ref2va": "detailed_description", "graytracking_reference": "detailed_description",
-        "audio_driven": "audio_visual_sync", "multi_shot_lipsync": "multishot_shot_plan",
+        "audio_driven": "audio_visual_sync", "multi_shot_lipsync": "multishot_shot_plan", "3dref2va": "three_d_detailed_description",
         "fl2va": "action" if evolving or "fl2va continuous" in str(user_direction or "").lower() else "identity_continuity_locks",
     }.get(mode_name)
     if evolving:
@@ -1501,7 +1536,7 @@ def rewrite_sections_with_ai(
     if ACTING_TAG.search(str(direction_for_writer or "")):
         raise ValueError("Insert acting blocks in REQUEST so their subject and placement can be preserved.")
     writer_sections = {key: render_acting(str(value or "")) for key, value in sections.items()}
-    system, user = _assistant_instruction(task_mode, writer_sections, direction_for_writer, target_keys, visual_inputs, brief, graytracking_markers)
+    system, user = _assistant_instruction(task_mode, writer_sections, direction_for_writer, target_keys, visual_inputs, brief, graytracking_markers, three_d_method, three_d_dialogue)
     if evolving:
         system += (
             " GLOBAL is a still-frame description: existing subjects, their visible pose and eyeline, setting, "
@@ -1572,7 +1607,7 @@ def rewrite_sections_with_ai(
     if swapchar_template:
         content = json.dumps({"swap_prompt": SWAPCHAR_PROMPT})
     elif provider == "qwen_native":
-        allowed_keys = [key for key, _label in MODE_SECTIONS.get(_normalise_task_mode(task_mode), MODE_SECTIONS["t2va"])]
+        allowed_keys = [key for key, _label in (three_d_fields(three_d_method) if mode_name == THREE_D_MODE else MODE_SECTIONS.get(_normalise_task_mode(task_mode), MODE_SECTIONS["t2va"]))]
         response_keys = [key for key in allowed_keys if key in target_keys] if isinstance(target_keys, list) else [key for key in allowed_keys if str(sections.get(key, "")).strip()]
         content = json.dumps(native_json_chat(model, system, user, visual_inputs, temperature,
                             _string_object_schema(response_keys), "iamccs_h3_rewrite"), ensure_ascii=False)
@@ -1607,7 +1642,9 @@ def rewrite_sections_with_ai(
             )
             if vision_observations:
                 compact_user += "\nVISION OBSERVATIONS:\n" + json.dumps(vision_observations, ensure_ascii=False)
-            if _normalise_task_mode(task_mode) == "reference_image":
+            if mode_name == THREE_D_MODE:
+                compact_system, compact_user = system, user
+            elif _normalise_task_mode(task_mode) == "reference_image":
                 compact_system = system
             result = _http_json(
                 f"{root}/api/chat", ollama_payload(compact_system, compact_user, compact=True), {}, timeout,
@@ -1628,7 +1665,7 @@ def rewrite_sections_with_ai(
                 for item in visual_inputs
             ]
         mode_key = _normalise_task_mode(task_mode or "t2va")
-        allowed_keys = [key for key, _label in MODE_SECTIONS.get(mode_key, MODE_SECTIONS["t2va"])]
+        allowed_keys = [key for key, _label in (three_d_fields(three_d_method) if mode_name == THREE_D_MODE else MODE_SECTIONS.get(mode_key, MODE_SECTIONS["t2va"]))]
         response_keys = [str(key) for key in (target_keys if isinstance(target_keys, list) else []) if str(key) in allowed_keys]
         if not response_keys:
             response_keys = [key for key in allowed_keys if str(sections.get(key, "") or "").strip()]
@@ -1698,7 +1735,7 @@ def rewrite_sections_with_ai(
         raise ValueError(f"Unsupported AI provider: {provider}")
 
     rewritten = _extract_json_object(content)
-    allowed = {key for key, _label in MODE_SECTIONS.get(_normalise_task_mode(task_mode), MODE_SECTIONS["t2va"])}
+    allowed = {key for key, _label in (three_d_fields(three_d_method) if mode_name == THREE_D_MODE else MODE_SECTIONS.get(_normalise_task_mode(task_mode), MODE_SECTIONS["t2va"]))}
     supplied = {key for key, value in sections.items() if key in allowed and str(value or "").strip()}
     requested = {str(key) for key in target_keys} if isinstance(target_keys, list) else supplied
     requested = requested & allowed
@@ -1812,6 +1849,8 @@ def rewrite_sections_with_ai(
         if any(line not in filtered.get(timeline_key, "") for line in dialogue_lines):
             raise ValueError("The writer omitted a supplied dialogue line from LOCAL. Put the exact line inside its timed phase in REQUEST and retry.")
         dialogue_lines = []
+    if mode_name == THREE_D_MODE:
+        dialogue_lines = []  # 3D dialogue must stay in the selected detailed_description field.
     if dialogue_lines:
         target = "audio_dialogue_map" if "audio_dialogue_map" in requested else next(
             (key for key in target_keys if key in requested), next(iter(requested))
@@ -1821,6 +1860,13 @@ def rewrite_sections_with_ai(
         for line in dialogue_lines:
             if line not in "\n".join(filtered.values()):
                 filtered[target] = "\n".join(part for part in (filtered.get(target, ""), line) if part)
+    if mode_name == THREE_D_MODE and three_d_method_id(three_d_method) in THREE_D_FACE:
+        # Validate completed fields before returning an AI draft; partial field rewrites
+        # are validated again when the filmmaker injects the complete caption.
+        candidate = {**sections, **filtered}
+        required = ("three_d_subject_definitions", "three_d_detailed_description")
+        if all(str(candidate.get(k) or "").strip() for k in required):
+            validate_three_d(three_d_method, compile_three_d(three_d_method, candidate), three_d_dialogue)
     return filtered, {
         "provider": provider,
         "model": model,
@@ -2408,11 +2454,15 @@ def _append_prompter_stage(
         "cine_report": report,
     })
     project = _safe_project(project_json)
-    native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else mode
+    native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else ("ref2va" if mode == THREE_D_MODE else mode)
     visuals = project.get("ai_visual_files") or []
     resources["iamccs_h3_swap_reference"] = (
         dict(visuals[0]) if native_mode == "v2va_face_swap_lora" and visuals and isinstance(visuals[0], dict) else None
     )
+    if mode == THREE_D_MODE:
+        resources["iamccs_h3_3dref2va"] = three_d_resources(project, final_prompt)
+    else:
+        resources.pop("iamccs_h3_3dref2va", None)
     resources["iamccs_h3_edit_video"] = dict(project["edit_video"]) if isinstance(project.get("edit_video"), dict) and project["edit_video"].get("path") else None
     resources["iamccs_h3_edit_variant"] = "environment" if mode == "graytracking_reference" and len(visuals) > 1 else str(project.get("swapchar_variant", "identity"))
     resources["iamccs_h3_graytracking_reference_files"] = visuals[:4] if mode == "graytracking_reference" and native_mode == "ref2va" else []
@@ -2602,7 +2652,7 @@ class IAMCCS_Prompter:
                     },
                 ),
                 "task_mode": (
-                    ["t2va", "i2va", "fl2va", "ref2va", "v2va_object_swap", "v2va_face_swap_lora", "audio_driven", "reference_image", "ref2va_vfx_edit", "multi_shot_lipsync", "graytracking_reference"],
+                    ["t2va", "i2va", "fl2va", "ref2va", "v2va_object_swap", "v2va_face_swap_lora", "audio_driven", "reference_image", "ref2va_vfx_edit", "multi_shot_lipsync", "graytracking_reference", "3dref2va"],
                     {"default": "t2va"},
                 ),
                 "injection_target": (
@@ -2699,6 +2749,12 @@ class IAMCCS_Prompter:
         transcribe_once = bool(project.pop("_transcribe_once", False))
         mode = _normalise_task_mode(task_mode or project.get("task_mode") or "t2va")
         project["task_mode"] = mode
+        if mode == THREE_D_MODE:
+            migrate_three_d(project)
+            injection_target = "global"
+            project["extended_conditioning_policy"] = "default"
+            if str(merge_policy) != "replace":
+                raise ValueError("3DREF2VA requires Replace to preserve its caption grammar")
         project["injection_target"] = str(injection_target)
         project["writing_mode"] = str(writing_mode)
         project["merge_policy"] = str(merge_policy)
@@ -2735,12 +2791,19 @@ class IAMCCS_Prompter:
         if not final_prompt and not local_prompt and not transcribe_once:
             raise ValueError("IAMCCS_Prompter: compila almeno un box prima di accodare il workflow")
 
+        if mode == THREE_D_MODE and not transcribe_once:
+            validate_three_d(project.get("three_d_method"), final_prompt, project.get("three_d_dialogue"))
         primary_target = str(injection_target or "global").strip().lower()
         vision_contexts, vision_merge_policy, vision_report = _vision_context_requests(
             cine_linx,
             mode,
             primary_target,
         )
+        if mode == THREE_D_MODE:
+            # Vision evidence must be rewritten into the actual fields, not
+            # appended as an extra heading to the native caption.
+            vision_contexts = {}
+            vision_report = {"consumed": False, "reason": "3dref2va_fixed_caption_grammar"}
         primary_vision_context = vision_contexts.pop(primary_target, "")
         if primary_vision_context:
             final_prompt = _merge_text(final_prompt, primary_vision_context, vision_merge_policy)
@@ -2752,8 +2815,8 @@ class IAMCCS_Prompter:
                 f"{H3_ABSOLUTE_CHAR_LIMIT}. Riduci i box di almeno {char_count - H3_ABSOLUTE_CHAR_LIMIT} caratteri."
             )
 
-        effective_primary_target = "global" if mode in {"fl2va", "reference_image", "graytracking_reference"} else str(injection_target)
-        native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else mode
+        effective_primary_target = "global" if mode in {"fl2va", "reference_image", "graytracking_reference", THREE_D_MODE} else str(injection_target)
+        native_mode = ("v2va_face_swap_lora" if project.get("graytracking_engine") == "charswap" else "ref2va") if mode == "graytracking_reference" else ("ref2va" if mode == THREE_D_MODE else mode)
         injection = {
             "schema": "iamccs.minimax_h3.prompt_injection",
             "schema_version": 2,
@@ -3005,6 +3068,8 @@ def _register_prompter_routes() -> None:
                     payload.get("request_text"),
                     payload.get("multitracks"),
                     payload.get("graytracking_markers"),
+                    payload.get("three_d_method"),
+                    str(payload.get("three_d_dialogue") or ""),
                 )
                 return web.json_response({"ok": True, "sections": rewritten, "report": report})
             except Exception as exc:
